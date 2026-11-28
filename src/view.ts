@@ -16,7 +16,7 @@ import type { Insert } from './table'
 const v = (x: number,y: number,h=0) => new T.Vector3(x,h,-y)
 const fromHex = (color: number) => new T.Color(color)
 const mat = (color: T.ColorRepresentation, metalness=.27,roughness=.44) => new T.MeshStandardMaterial({color,metalness,roughness})
-const lightMat = (color: T.ColorRepresentation, intensity=1.1) => new T.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:intensity, metalness:.21,roughness:.34 })
+const lightMat = (color: T.ColorRepresentation, intensity=.1) => new T.MeshPhysicalMaterial({ color:new T.Color(color).multiplyScalar(.38), emissive:color, emissiveIntensity:intensity, metalness:.08,roughness:.29,clearcoat:.8,clearcoatRoughness:.18 })
 const CAMERA = [
   {label:'街机俯角',pitch:53,az:0,aim:7.3},
   {label:'经典全景',pitch:77,az:0,aim:9.05},
@@ -40,13 +40,13 @@ export class TableView {
   readonly scene = new T.Scene()
   readonly camera = new T.PerspectiveCamera(40,1,.1,115)
   private readonly stage = new T.Group()
-  private readonly chrome = mat(0xd7e5f4,.97,.18)
-  private readonly steel = mat(0x505963,.62,.39)
+  private readonly chrome = mat(0x87949f,.91,.23)
+  private readonly steel = mat(0x29323c,.73,.42)
   private readonly dark = mat(0x1b222a,.54,.43)
-  private readonly ballMat = mat(0xe0f0ff,.91,.114)
-  private readonly railCore = mat(0x859bb5,.77,.32)
+  private readonly ballMat = mat(0xffffff,.96,.06)
+  private readonly railCore = mat(0x34424e,.8,.32)
   private readonly balls = new Map<number,BallMesh>()
-  private readonly key = new T.DirectionalLight(0xfff0db,1.91)
+  private readonly key = new T.DirectionalLight(0xffefd5,2.5)
   private readonly batMeshes: T.Group[] = []
   private readonly bumperFlashes: Flash[] = []
   private readonly bumperCaps: T.Group[] = []
@@ -96,25 +96,26 @@ export class TableView {
   private qualityIndex = 1
   private bloom = false
   private cameraChange = 0
+  private shadowPose = ''
 
   constructor(private readonly host: HTMLElement) {
     this.renderer = new T.WebGLRenderer({ antialias:true, alpha:false, powerPreference:'high-performance' })
     this.renderer.toneMapping = T.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.02
+    this.renderer.toneMappingExposure = .88
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = T.PCFSoftShadowMap
     this.renderer.shadowMap.autoUpdate = false
     this.renderer.shadowMap.needsUpdate = true
     this.renderer.domElement.setAttribute('aria-label','Starship Cadet 三维弹球台')
     host.appendChild(this.renderer.domElement)
-    this.scene.background = new T.Color(0x111a26)
+    this.scene.background = new T.Color(0x080b10)
     this.scene.add(this.stage)
     const env = new RoomEnvironment(), pmrem = new T.PMREMGenerator(this.renderer)
     this.scene.environment = pmrem.fromScene(env,.045).texture
-    this.scene.environmentIntensity = .80
+    this.scene.environmentIntensity = .48
     env.dispose(); pmrem.dispose()
 
-    const fill = new T.HemisphereLight(0xe8eef4,0x40454b,1.04)
+    const fill = new T.HemisphereLight(0xb6c7dd,0x17100b,.38)
     const key = this.key
     key.position.set(-5,13,0)
     key.target.position.set(0,0,-10)
@@ -122,9 +123,11 @@ export class TableView {
     key.shadow.mapSize.set(1024,1024)
     Object.assign(key.shadow.camera,{left:-8,right:8,top:13,bottom:-13,near:1,far:38})
     key.shadow.normalBias=.035; key.shadow.bias=-.00018
-    const rim = new T.DirectionalLight(0xa0c4f3,.75)
+    const rim = new T.DirectionalLight(0x91baff,.65)
     rim.position.set(7,9,-20)
-    this.scene.add(fill,key,key.target,rim,...this.lightPool)
+    const back=new T.DirectionalLight(0xffc78b,.42)
+    back.position.set(-3,6,-22)
+    this.scene.add(fill,key,key.target,rim,back,...this.lightPool)
     // Keep specular rails sharp: the neon inserts, not chrome reflections, drive bloom.
     this.chrome.onBeforeCompile=shader=>{
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
@@ -133,18 +136,12 @@ export class TableView {
         #include <opaque_fragment>
       `)
     }
-    this.ballMat.onBeforeCompile=shader=>{
-      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
-        outgoingLight *= mix(vec3(.34, .42, .56), vec3(1.06, 1.06, 1.08), smoothstep(-.62, .46, normal.y));
-        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.3);
-        outgoingLight += vec3(.09, .22, .33) * rim;
-        #include <opaque_fragment>
-      `)
-    }
+    // The ball uses the room's white softboxes, not an emissive outline.
+    this.ballMat.envMapIntensity=1.7
 
     const shadowCanvas=document.createElement('canvas');shadowCanvas.width=64;shadowCanvas.height=64
     const shade=shadowCanvas.getContext('2d')!, blur=shade.createRadialGradient(32,32,4,32,32,32)
-    blur.addColorStop(0,'rgba(0, 0, 0, .55)');blur.addColorStop(1,'rgba(0, 0, 0, 0)')
+    blur.addColorStop(0,'rgba(0, 0, 0, .86)');blur.addColorStop(.48,'rgba(0, 0, 0, .58)');blur.addColorStop(1,'rgba(0, 0, 0, 0)')
     shade.fillStyle=blur;shade.fillRect(0,0,64,64)
     this.blobMaterial=new T.MeshBasicMaterial({map:new T.CanvasTexture(shadowCanvas),transparent:true,depthWrite:false})
     this.buildCabinet()
@@ -152,7 +149,7 @@ export class TableView {
     this.buildMechanisms()
     this.buildRamp()
     this.buildInstruments()
-    for(const root of [...this.batMeshes,...this.targets,this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.diverter,...this.wormRings])root.traverse(o=>o.castShadow=false)
+    for(const root of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.diverter,...this.wormRings])root.traverse(o=>o.castShadow=false)
     this.batchStaticMeshes()
     this.sparkData.setAttribute('position',new T.BufferAttribute(this.sparkPos,3).setUsage(T.DynamicDrawUsage))
     this.sparkData.setAttribute('color',new T.BufferAttribute(this.sparkColor,3).setUsage(T.DynamicDrawUsage))
@@ -260,23 +257,34 @@ export class TableView {
     const texture = new T.CanvasTexture(stationArtwork())
     texture.colorSpace=T.SRGBColorSpace
     texture.anisotropy=this.renderer.capabilities.getMaxAnisotropy()
-    const surface = new T.MeshStandardMaterial({ map:texture, roughness:.67, metalness:.06, emissiveMap:texture, emissive:0xffffff, emissiveIntensity:.34,envMapIntensity:.27 })
+    const surface = new T.MeshPhysicalMaterial({ map:texture, roughness:.34, metalness:.08, clearcoat:.9,clearcoatRoughness:.14,envMap:this.scene.environment,envMapIntensity:.07 })
     const floor = this.mesh(new T.PlaneGeometry(SURFACE.x,SURFACE.y),surface,0,SURFACE.center,0, this.stage,false)
     floor.rotation.x=-Math.PI/2
-    this.box(0,9.35,-.46,12.76,22.18,.85,this.dark)
+    const woodCanvas=document.createElement('canvas');woodCanvas.width=128;woodCanvas.height=512
+    const wood=woodCanvas.getContext('2d')!
+    wood.fillStyle='#302018';wood.fillRect(0,0,128,512)
+    for(let i=0;i<96;i++){
+      wood.strokeStyle=i%3?'#37261c':'#241a15';wood.lineWidth=.6
+      wood.beginPath()
+      for(let y=0;y<=512;y+=8)wood.lineTo(i*1.4+Math.sin(y*.025+i)*1.4,y)
+      wood.stroke()
+    }
+    const grain=new T.CanvasTexture(woodCanvas);grain.colorSpace=T.SRGBColorSpace
+    const walnut=new T.MeshStandardMaterial({map:grain,roughness:.48,metalness:.03})
+    this.box(0,9.35,-.46,12.76,22.18,.85,walnut)
     this.box(0,9.35,-.90,12.95,22.33,.19,this.steel)
     this.box(0,-1.71,-.09,12.77,.24,.43,this.steel)
     this.box(0,20.34,-.03,12.77,.22,.42,this.steel)
     this.box(0,-1.83,-.34,12.22,.025,.071,this.railCore,this.stage,false)
     const glass = new T.MeshPhysicalMaterial({color:0x94bddb,metalness:.51,roughness:.21,clearcoat:1,transparent:true,opacity:.30,depthWrite:false})
     for (const side of [-1,1]) {
-      this.box(side*6.12,9.35,.08,.25,22.01,.27,this.chrome)
+      this.box(side*6.12,9.35,.08,.25,22.01,.27,walnut)
       this.box(side*6.28,9.35,-.15,.16,22.02,.34,this.steel)
       this.box(side*5.99,9.35,.15,.047,21.70,.15,glass,this.stage,false)
       this.box(side*6.31,9.35,-.33,.041,21.8,.055,this.dark,this.stage,false)
       for(let i=0;i<7;i++) {
         const y=-.85+i*3.32
-        this.disc(side*6.12,y,.23,.075,.034,this.dark)
+        this.disc(side*6.12,y,.23,.075,.034,mat(0x9b8355,.8,.28))
         this.box(side*6.12,y,.253,.08,.013,.008,this.chrome,this.stage,false)
       }
     }
@@ -294,7 +302,7 @@ export class TableView {
       const foot = outer ? .11 : r*.86
       const lower=outer?this.steel:this.dark
       this.rod(v(a.x,a.y,h-.17),v(b.x,b.y,h-.17),foot,lower)
-      this.rod(v(a.x,a.y,h+.05),v(b.x,b.y,h+.05),Math.max(.056,r*.62),index===undefined?this.chrome:this.railCore)
+      this.rod(v(a.x,a.y,h+.05),v(b.x,b.y,h+.05),Math.max(.056,r*.62),index===undefined?this.railCore:mat(0x171a1e,.02,.85))
       const distance=Math.hypot(b.x-a.x,b.y-a.y), n=Math.ceil(distance/(outer?2.4:2.33))
       for (let j=0;j<=n;j++) {
         const x=T.MathUtils.lerp(a.x,b.x,j/n), y=T.MathUtils.lerp(a.y,b.y,j/n)
@@ -310,7 +318,7 @@ export class TableView {
     const gate=ORBIT_GATE.a
     this.orbitGate.position.copy(v(gate.x,gate.y,.24));this.stage.add(this.orbitGate)
     this.disc(gate.x,gate.y,.12,.075,.25,this.steel)
-    this.rod(v(0,0),v(ORBIT_GATE.b.x-gate.x,0),.048,this.chrome,this.orbitGate,false)
+    this.rod(v(0,0),v(ORBIT_GATE.b.x-gate.x,ORBIT_GATE.b.y-gate.y),.048,this.chrome,this.orbitGate,false)
     for(const a of ARCS) {
       const path = (h:number) => Array.from({length:21},(_,i)=>{
         const q = a.min+(a.max-a.min)*i/20
@@ -323,15 +331,19 @@ export class TableView {
   private buildMechanisms() {
     const bumperRubber=mat(0x191d24,.13,.66)
     BUMPERS.forEach((p,i)=>{
-      const f = this.flash(p.color,p.x,p.y,1.02,.20,true), cap=new T.Group()
+      const f = this.flash(p.color,p.x,p.y,1.02,.055,true), cap=new T.Group()
       cap.position.copy(v(p.x,p.y,.34)); this.stage.add(cap)
       this.disc(p.x,p.y,.12,p.r+.08,.22,this.steel)
       this.disc(p.x,p.y,.28,p.r,.17,bumperRubber)
       this.torus(p.x,p.y,.37,p.r-.03,.050,f.material)
-      this.disc(0,0,.13,p.r-.12,.26,this.chrome,cap,p.r-.055)
+      this.disc(0,0,.13,p.r-.12,.26,f.material,cap,p.r-.055)
       this.disc(0,0,.281,p.r-.19,.062,f.material,cap)
-      this.torus(0,0,.319,p.r-.21,.026,this.chrome,cap)
-      const center=this.disc(0,0,.315,.17,.031,this.dark,cap)
+      this.torus(0,0,.319,p.r-.21,.019,this.steel,cap)
+      for(let k=0;k<16;k++){
+        const a=k*Math.PI/8
+        this.rod(v(Math.cos(a)*.23,Math.sin(a)*.23,.32),v(Math.cos(a)*(p.r-.23),Math.sin(a)*(p.r-.23),.32),.009,this.steel,cap,false)
+      }
+      const center=this.disc(0,0,.325,.13,.04,this.chrome,cap)
       center.rotation.y=i*Math.PI*.125
       this.box(0,0,.339,.13,.037,.022,mat(0xffffff,.12,.49),cap,false)
       this.box(0,0,.339,.037,.13,.022,mat(0xffffff,.12,.49),cap,false)
@@ -416,7 +428,7 @@ export class TableView {
       const shape=new T.Shape();points.forEach(([a,b],i)=>i?shape.lineTo(a,b):shape.moveTo(a,b))
       shape.closePath()
       const geo=new T.ExtrudeGeometry(shape,{depth:.09,bevelEnabled:true,bevelSegments:2,bevelSize:.043,bevelThickness:.05})
-      const panel=this.mesh(geo,mat(sign<0?0xab3935:0x1f5e9a,.25,.44),0,0,.30);panel.rotation.x=-Math.PI/2
+      const panel=this.mesh(geo,new T.MeshPhysicalMaterial({color:sign<0?0x641d19:0x143756,metalness:.03,roughness:.33,clearcoat:.8}),0,0,.30);panel.rotation.x=-Math.PI/2
       this.rod(v(points[0][0],points[0][1],.48),v(points[1][0],points[1][1],.48),.052,f.material,this.stage,false)
       this.disc(x,5.68,.49,.12,.057,f.material)
       this.slings.push(f)
@@ -426,7 +438,7 @@ export class TableView {
     }
     BATS.forEach(({x,y,dir,length,radius},i)=>{
       const root=new T.Group();root.position.copy(v(x,y,.18));this.stage.add(root)
-      const arm=mat(i===2?0xf3b232:0xd63f34,.12,.36)
+      const arm=mat(i===2?0xa22c23:0xe7ddbd,.04,.32)
       this.disc(x,y,.059,i===2?.23:.29,.12,this.steel)
       this.disc(0,0,0,radius,.23,bumperRubber,root)
       this.disc(dir*length,0,0,radius,.23,bumperRubber,root)
@@ -498,7 +510,7 @@ export class TableView {
       const t=i/n, {p,x,y}=edges(t), flare=Math.max(0,1-t/.095)
       ;[-.27,.27,-.47-flare*.42,.47+flare*.42].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
     }
-    rails.forEach((r,i)=>this.tube(r,i<2?.057:.041,i<2?this.chrome:this.railCore,false,196))
+    rails.forEach((r,i)=>this.tube(r,i<2?.039:.027,this.chrome,false,196))
     for(let i=0;i<=28;i++) {
       const {p,x,y}=edges(i/28)
       this.rod(v(p.x-x*.49,p.y-y*.49,p.z+.037),v(p.x+x*.49,p.y+y*.49,p.z+.037),.043,this.steel)
@@ -564,20 +576,22 @@ export class TableView {
   }
 
   private light(m:T.MeshStandardMaterial,color:number,intensity:number){
-    m.color.setHex(color);m.emissive.setHex(color);m.emissiveIntensity=intensity
+    m.color.setHex(color).multiplyScalar(intensity>0?.38:.20);m.emissive.setHex(color);m.emissiveIntensity=intensity
   }
 
   render(game: Pinball,dt:number) {
     this.viewTime+=dt
     this.cameraChange=Math.max(0,this.cameraChange-dt)
     const time=this.viewTime, rules=game.rules
+    const shadowPose=game.bats.map(b=>b.angle.toFixed(2)).join(',')+this.targets.map(m=>m.position.y.toFixed(2)).join(',')+this.post.position.y.toFixed(2)
+    if(shadowPose!==this.shadowPose){this.renderer.shadowMap.needsUpdate=true;this.shadowPose=shadowPose}
     const attack=rules.multiball ? .5+.5*Math.sin(time*(rules.countdown>0?22:8)) : 0
     for(const b of game.balls) {
       let m=this.balls.get(b.id)
       if(!m){
         const ribbon=new T.BufferGeometry()
         ribbon.setAttribute('position',new T.BufferAttribute(new Float32Array(9),3).setUsage(T.DynamicDrawUsage))
-        ribbon.setAttribute('color',new T.Float32BufferAttribute([.38,.75,1,.9,.22,.55,.95,.45,.08,.20,.4,0],4))
+        ribbon.setAttribute('color',new T.Float32BufferAttribute([.85,.9,1,.6,.5,.6,.7,.25,.2,.25,.3,0],4))
         const streak=new T.Line(ribbon,new T.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,blending:T.AdditiveBlending}))
         streak.frustumCulled=false;this.stage.add(streak)
         m={steel:this.mesh(this.ballGeometry,this.ballMat,0,0,0,this.stage,false),shadow:this.mesh(this.shadowGeometry,this.blobMaterial,0,0,.012,this.stage,false),trail:streak,last:v(b.x,b.y,RADIUS+b.z+.026)}
@@ -591,10 +605,10 @@ export class TableView {
       const speed=movement.length()/Math.max(dt,1/120)
       m.trail.visible=b.mode!=='ready'&&b.mode!=='worm'&&b.mode!=='kickout'&&b.mode!=='lock'&&speed>12&&movement.length()<4
       if(m.trail.visible) {
-        const head=m.steel.position, tail=movement.setLength(Math.min(.58,(speed-10)*.024))
+        const head=m.steel.position, tail=movement.setLength(Math.min(.36,(speed-10)*.018))
         const positions=m.trail.geometry.attributes.position
         for(let i=0;i<3;i++)positions.setXYZ(i,head.x+tail.x*i/2,head.y+tail.y*i/2,head.z+tail.z*i/2)
-        positions.needsUpdate=true;m.trail.material.opacity=Math.min(.34,(speed-11)*.022)
+        positions.needsUpdate=true;m.trail.material.opacity=Math.min(.15,(speed-11)*.012)
       }
       m.last.copy(m.steel.position)
     }
@@ -615,7 +629,7 @@ export class TableView {
     const lights: {flash:Flash; strength:number}[] = []
     const update=(f:Flash,active=0)=>{
       f.heat*=Math.exp(-dt*4.65)
-      f.material.emissiveIntensity=f.baseline+f.heat*1.55+active
+      f.material.emissiveIntensity=f.baseline+f.heat*.95+active*.7
       if(f.at && f.heat+active>.045)lights.push({flash:f,strength:.95*f.heat+active*.35})
     }
     this.bumperFlashes.forEach((f,i)=>{

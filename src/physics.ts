@@ -11,7 +11,7 @@ const GRAVITY = 11.15, MAX_SPEED = 42
 const FLIP_RATE = 33, RETURN_RATE = 17
 const lerp = (a: number,b: number,t: number) => a+(b-a)*t
 export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm' | 'kickout' | 'leftOrbit' | 'lock' | 'eject'
-export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number; source:number; pathSpeed:number; fuelMask:number; well:boolean; hyper:boolean; diverted:boolean }
+export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number; source:number; pathSpeed:number; fuelMask:number; well:boolean; hyper:boolean; diverted:boolean; wormCooldown:number; slingRally:number; lastSling:number; jets:number }
 type Contact = Hit & { type: 'rail' | 'arc' | 'bumper' | 'bat' | 'target' | 'post' | 'rubber'; i: number }
 type Side = 0 | 1
 type BatIndex = 0 | 1 | 2
@@ -48,7 +48,7 @@ export class Pinball {
   constructor(best = 0) { this.rules = new Rules(best); this.serve() }
 
   private ball(x: number,y: number,vx: number,vy: number,mode: Mode = 'play'): Ball {
-    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0,source:0,pathSpeed:0,fuelMask:0,well:false,hyper:false,diverted:false }
+    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0,source:0,pathSpeed:0,fuelMask:0,well:false,hyper:false,diverted:false,wormCooldown:0,slingRally:0,lastSling:-1,jets:0 }
   }
   private serve() {
     this.balls.push(this.ball(PLUNGER.x,PLUNGER.y,0,0,'ready'))
@@ -179,6 +179,9 @@ export class Pinball {
   }
   private move(b: Ball) {
     b.cooldown = Math.max(0,b.cooldown-STEP)
+    b.wormCooldown=Math.max(0,b.wormCooldown-STEP)
+    if(b.y<6.5)b.jets=0
+    if(b.y<3.8){b.slingRally=0;b.lastSling=-1}
     if (b.mode === 'ready') return
     if(b.mode==='lock'){
       b.t+=STEP;b.z=-Math.min(.5,b.t*2)
@@ -207,7 +210,7 @@ export class Pinball {
     }
     if (b.mode === 'leftOrbit') {
       const t=b.t=Math.min(1,b.t+STEP/b.duration), p=leftOrbitAt(t)
-      b.x=p.x; b.y=p.y
+      b.x=p.x+b.rampEntry*(1-Math.min(1,t/.06))**2; b.y=p.y
       if(t===1){
         b.mode='play'; b.vx=0; b.vy=-11
         this.rules.hit('orbit',LEFT_ORBIT.x,LEFT_ORBIT.y)
@@ -256,9 +259,9 @@ export class Pinball {
       if(t>=.45){
         const dest=WORMS[(b.source+1)%WORMS.length]
         // Outlets point into open playfield, never into the roof or a lane divider.
-        const velocities=[{vx:8.7,vy:7.1},{vx:-10,vy:-6},{vx:-5.5,vy:-8.5}]
+        const velocities=[{vx:3.6,vy:-6},{vx:.25,vy:-10},{vx:-5.5,vy:-8.5}]
         const speed=velocities[(b.source+1)%WORMS.length]
-        Object.assign(b,{mode:'play',x:dest.x,y:dest.y,z:0,...speed,cooldown:.8})
+        Object.assign(b,{mode:'play',x:dest.x,y:dest.y,z:0,...speed,cooldown:.8,wormCooldown:2.6})
         this.rules.emit('teleport',undefined,b.x,b.y)
       }
       return
@@ -358,11 +361,16 @@ export class Pinball {
       }
       bounce = bat.omega > 0 ? .63 : .36
     }
+    if(h.type==='rail')bounce=RAILS[h.i]?.restitution??bounce
     const speed = (b.vx-surfaceX)*h.nx+(b.vy-surfaceY)*h.ny
     if (speed >= -.005) return
     if (h.type === 'bumper') {
-      if (!this.rules.tilted) boost = 14.0+1.5*(this.rules.bumperTier-1)+1.32*Math.min(4,this.rules.bumpChain)
-      bounce = .87
+      if (!this.rules.tilted) boost = 10.8+.35*(this.rules.bumperTier-1)+.15*Math.min(3,this.rules.bumpChain)
+      b.jets++
+      // A pop bumper's capacitor recovers between rallies; repeated upper hits
+      // dissipate energy rather than pumping a closed orbit indefinitely.
+      boost*=Math.max(0,1-.25*Math.max(0,b.jets-2))
+      bounce = .42
       if (speed < -1.1 && b.cooldown < .12) { this.rules.hit('bumper',b.x,b.y,h.i); b.cooldown = .16 }
     } else if (h.type === 'post') {
       bounce=.88
@@ -375,10 +383,22 @@ export class Pinball {
       if (speed < -1.25) this.rules.hit('target',b.x,b.y,h.i)
     } else if (h.type === 'rail' && RAILS[h.i]?.kind === 'sling' && speed < -1.1 && !this.rules.tilted) {
       this.rules.hit('sling',b.x,b.y,RAILS[h.i].index)
-      boost = 8.5
+      const side=RAILS[h.i].index!
+      b.slingRally=side!==b.lastSling?b.slingRally+1:1;b.lastSling=side
+      boost = 6.9/(1+.22*Math.max(0,b.slingRally-1))
+      bounce=.56
     }
+    if(h.type==='rail'&&h.i===-1)bounce=.22
     const impulse = Math.max(-(1+bounce)*speed,boost-speed)
     b.vx += h.nx*impulse; b.vy += h.ny*impulse
+    if(h.type==='bumper'&&boost>0){
+      const tangential=.8*Math.sin(this.time*3.7+h.i*2.1)
+      b.vx-=h.ny*tangential;b.vy+=h.nx*tangential
+    }
+    if(h.type==='rail'&&RAILS[h.i]?.kind==='sling'&&b.slingRally>=3){
+      // Coil recovery and rubber friction absorb a repeated cross-table rally.
+      b.vx*=.34;b.vy=Math.min(-1.2,b.vy*.15)
+    }
     this.cap(b)
   }
   private cap(b: Ball) {
@@ -393,8 +413,8 @@ export class Pinball {
       this.rules.hit('ramp',RAMP_MOUTH.x,RAMP_MOUTH.y)
       return
     }
-    if(b.cooldown<=0 && y<LEFT_ORBIT.y && b.y>=LEFT_ORBIT.y && Math.abs(lerp(x,b.x,(LEFT_ORBIT.y-y)/dy)-LEFT_ORBIT.x)<LEFT_ORBIT.half && b.vy>8 && Math.abs(b.vx)<b.vy*.58){
-      b.mode='leftOrbit'; b.t=0; b.duration=Math.max(.93,Math.min(1.63,2.07-b.vy*.038))
+    if(b.cooldown<=0 && y<LEFT_ORBIT.y && b.y>=LEFT_ORBIT.y && Math.abs(lerp(x,b.x,(LEFT_ORBIT.y-y)/dy)-LEFT_ORBIT.mouthX)<LEFT_ORBIT.half && b.vy>8 && Math.abs(b.vx)<b.vy*.58){
+      b.mode='leftOrbit'; b.t=0;b.rampEntry=b.x-LEFT_ORBIT.mouthX; b.duration=Math.max(.93,Math.min(1.63,2.07-b.vy*.038))
       return
     }
     if(b.cooldown<=0 && !this.rules.tilted && !this.balls.some(q=>q.mode==='kickout') && sweepCircle(x,y,dx,dy,KICKOUT.x,KICKOUT.y,KICKOUT.r)){
@@ -404,6 +424,7 @@ export class Pinball {
       const source=WORMS.findIndex(p=>sweepCircle(x,y,dx,dy,p.x,p.y,p.r))
       if(source>=0){
         if(this.capture(b))return
+        if(b.wormCooldown>0)return
         b.mode='worm';b.source=source;b.t=0;this.rules.hit('worm',b.x,b.y);return
       }
     }

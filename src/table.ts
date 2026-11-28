@@ -19,17 +19,17 @@ export const BUMPERS = [
   { x:-.46, y:15.48, r:.72, color:'#eeac27' },
   { x:1.73, y:14.19, r:.72, color:'#269fdb' },
   { x:-.45, y:12.45, r:.64, color:'#287ccd' },
-  { x:3.32, y:13.55, r:.47, color:'#eec94b' },
+  { x:3.05, y:12.85, r:.47, color:'#eec94b' },
 ]
 export const LANES = [-2.67, -1.14, .40]
 const bank = (xs:number[],y:number,rise:number) => xs.map((x,i)=>({x,y:y+rise*i}))
 export const TARGET_BANKS = [
   { kind:'shield', color:0xe14945, targets:bank([-2.45,-1.63,-.81,.01],10.18,.19) },
-  { kind:'fuel', color:0x3b9edf, targets:bank([2.06,2.86,3.66],17.19,-.14) },
-  { kind:'boost', color:0xf1b747, targets:bank([-.40,.25,.90],9.10,-.13) },
+  { kind:'fuel', color:0x3b9edf, targets:bank([2.06,2.86,3.66],17.19,-.24) },
+  { kind:'boost', color:0xf1b747, targets:bank([-.40,.25,.90],9.10,-.20) },
   { kind:'mission', color:0x9c82ef, targets:[{x:-3.70,y:8.84}] },
 ] as const
-export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot,rise:kind==='fuel'?-.14/.8*.23:kind==='boost'?-.13/.65*.23:.037})))
+export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot,rise:kind==='fuel'?-.24/.8*.23:kind==='boost'?-.20/.65*.23:.037})))
 export const TARGET_FACE = {half:.23,r:.066}
 export function targetFace(p:typeof TARGETS[number]) {
   const bank=TARGET_BANKS.find(bank=>bank.kind===p.kind)!.targets
@@ -41,7 +41,7 @@ export function targetFace(p:typeof TARGETS[number]) {
   return {a:at(left),b:at(right)}
 }
 export const WORM = { x:-4.29, y:11.95, r:.46 }
-export const WORMS = [WORM, {x:3.82,y:15.37,r:.40}, {x:2.65,y:18.55,r:.35}] as const
+export const WORMS = [WORM, {x:3.82,y:15.37,r:.27}, {x:-1.60,y:13.55,r:.25}] as const
 export const WORM_COLORS = [0x40dbe9,0xb28aff,0xffc656]
 export const KICKOUT = { x:1.00, y:12.29, r:.44 }
 export const KICK_EXIT = {x:-2.95,y:4.1}
@@ -49,7 +49,7 @@ export const WELL = {x:-.69,y:6.52,r:1.65}
 export const FUEL_PASSAGE = Array.from({length:6},(_,i)=>({x:-3.70,y:12.95+i*.37}))
 export const LOCK_VAULT = {x:-4.15,y:15.64}
 export const DIVERTER_T = .55
-export const LEFT_ORBIT = { x:-5.11, y:8.15, half:.31, width:1.00, gateY:14.62 }
+export const LEFT_ORBIT = { x:-5.11, mouthX:-4.81, y:7.95, half:.54, width:1.00, gateY:15.55 }
 export const HUB = { x:-.69, y:6.52 }
 export const INSERTS = {
   attack:{x:-1.8,y:11.35,az:0},
@@ -65,7 +65,12 @@ export type Insert = keyof typeof INSERTS
 
 // Three tangential segments: edge run, top arc, then a return through lane 01.
 export function leftOrbitAt(t:number) {
-  if(t<.53) return {x:LEFT_ORBIT.x,y:LEFT_ORBIT.y+(17.54-LEFT_ORBIT.y)*t/.53}
+  if(t<.10){
+    const k=t/.10,u=1-k
+    return {x:u*u*u*LEFT_ORBIT.mouthX+(1-u*u*u)*LEFT_ORBIT.x,
+      y:u*u*u*LEFT_ORBIT.y+3*u*u*k*8.10+3*u*k*k*8.60+k*k*k*9.0}
+  }
+  if(t<.53)return {x:LEFT_ORBIT.x,y:9+(17.54-9)*(t-.10)/.43}
   const s=Math.min(1,(t-.53)/.47), u=1-s
   return {
     x:u**3*LEFT_ORBIT.x+3*u*u*s*LEFT_ORBIT.x+3*u*s*s*LANES[0]+s**3*LANES[0],
@@ -104,7 +109,7 @@ export function rampAt(t: number) {
   return { x: v(0), y: v(1), z: Math.max(0, v(2)) }
 }
 
-export type Rail = { a: XY; b: XY; r: number; kind: 'wall' | 'sling'; index?: number }
+export type Rail = { a: XY; b: XY; r: number; kind: 'wall' | 'sling'; index?: number; restitution?:number }
 const rail = (ax: number, ay: number, bx: number, by: number, r = .08, index?: number): Rail =>
   ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, r, kind: index === undefined ? 'wall' : 'sling', index })
 export const SHOOTER_GATE = rail(4.60,16.72,5.70,17.29,.07)
@@ -114,16 +119,17 @@ export const LOWER = ([-1,1] as const).map((side,index) => {
     {x:x(2.95),y:6.66}, {x:x(2.06),y:4.64}, {x:x(3.00),y:5.19},
   ] as const
   const guides = [
-    rail(x(4.02),7.03,x(4.02),4.28,.10),
-    rail(x(4.02),4.28,x(BAT.x+.49),2.70,.10),
-  ]
+    rail(x(4.22),6.90,x(4.02),4.28,.10),
+    rail(x(4.02),4.28,x(BAT.x+.15),2.60,.10),
+  ].map(guide=>({...guide,restitution:.40}))
   const slingRails = [
     rail(sling[0].x,sling[0].y,sling[1].x,sling[1].y,.13,index),
     rail(sling[1].x,sling[1].y,sling[2].x,sling[2].y),
     rail(sling[2].x,sling[2].y,sling[0].x,sling[0].y),
   ]
+  const deflector=rail(x(4.05),7.22,x(4.22),6.90,.16)
   const outWall = rail(x(5.09),3.09,x(3.77),1.66)
-  return {side,sling,guides,slingRails,outWall}
+  return {side,sling,guides,slingRails,outWall,deflector}
 })
 export const LANE_LINE = 18.05
 export const laneForCharge = (power:number) => power < .33 ? 2 : power < .68 ? 1 : 0
@@ -143,8 +149,9 @@ export const ROLLOVER_DIVIDERS = [
   rail(-3.40,16.45,-3.40,18.54,.10), rail(-1.91,16.75,-1.91,18.78,.11),
   rail(-.37,16.94,-.37,18.79,.11), rail(1.15,16.72,1.15,18.59,.11),
 ]
-export const ORBIT_GATE = rail(-5.56,LEFT_ORBIT.gateY,-4.66,LEFT_ORBIT.gateY,.065)
+export const ORBIT_GATE = rail(-5.56,LEFT_ORBIT.gateY+.53,-4.66,LEFT_ORBIT.gateY,.065)
 export const ORBIT_GUIDES = [
+  rail(-3.98,7.75,-4.58,8.68,.082),
   rail(-4.58,8.68,-4.58,9.76,.082),
   rail(-4.59,13.42,-4.59,15.26,.082),
 ]
@@ -157,7 +164,7 @@ export const RAILS = [
   // Upper rollover lane dividers.
   ...ROLLOVER_DIVIDERS, ...ORBIT_GUIDES,
   // Mirrored around the usable playfield, not around the cabinet and shooter chute.
-  ...LOWER.flatMap(({guides,slingRails,outWall})=>[...guides,...slingRails,outWall]),
+  ...LOWER.flatMap(({guides,slingRails,outWall,deflector})=>[...guides,...slingRails,outWall,deflector]),
 ]
 export const ARCS = [
   { x: -3.83, y: 17.86, r: 1.87, min: Math.PI / 2, max: Math.PI },

@@ -438,7 +438,7 @@ describe('第二代球台',()=>{
       const g=new Pinball()
       const direction=i===6||i===7?-1:1
       const ball=setBall(g,p.x,p.y-direction*(p.r+RADIUS+.035),0,direction*8)
-      advance(g,.013)
+      for(let step=0;step<8&&!g.rules.events.some(e=>e.cue==='rubber'&&e.index===i);step++)g.step()
       expect(g.rules.events.some(e=>e.cue==='rubber'&&e.index===i),'立柱 '+i).toBe(true)
       expect(direction*ball.vy).toBeLessThan(-5)
     }
@@ -454,13 +454,13 @@ describe('第二代球台',()=>{
     expect(g.rules.events.filter(e=>e.cue==='kickFire')).toHaveLength(5)
     expect(g.rules.postActive).toBe(true)
   })
-  it('左主挡板用较晚的击球时机可以直瞄左环道',()=>{
-    const g=new Pinball(), angle=.415, t=.34, d=BAT.radius+RADIUS+.043
+  it.each([[.325,.275],[.45,.425],[.5,.625]])('左主挡板角度 %s、触点 %s 可以直瞄左环道',(angle,t)=>{
+    const g=new Pinball(), d=BAT.radius+RADIUS+.043
     const {a,b,dir}=batPose(0,angle)
     const ball=setBall(g,a.x+(b.x-a.x)*t-dir*Math.sin(angle)*d,a.y+(b.y-a.y)*t+Math.cos(angle)*d,0,-10)
     g.bats[0].angle=angle
     g.flip(0,true)
-    for(let i=0;i<370&&ball.mode==='play';i++)g.step()
+    for(let i=0;i<600&&ball.mode==='play';i++)g.step()
     expect(ball.mode).toBe('leftOrbit')
     expect(g.rules.events.map(e=>e.cue)).toEqual(['flip'])
   })
@@ -477,7 +477,10 @@ describe('第二代球台',()=>{
     advance(g,.12);expect(g.rules.lanes[0]).toBe(true)
     const reverse=setBall(g,LEFT_ORBIT.x,ORBIT_GATE.a.y+.34,0,-12)
     advance(g,.04)
-    expect(reverse.vy).toBeGreaterThan(6)
+    expect(reverse.vx).toBeGreaterThan(4)
+    advance(g,.25)
+    expect(reverse.x).toBeGreaterThan(ORBIT_GATE.b.x)
+    expect(reverse.y).toBeGreaterThan(ORBIT_GATE.b.y-.4)
   })
   it('通道结构留出至少 1.5 个球径；左环道整条线路避开柱和顶弧',()=>{
     const min=1.5*(2*RADIUS)
