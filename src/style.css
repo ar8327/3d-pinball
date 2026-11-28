@@ -131,3 +131,5 @@ h1 small {font-size:12px;font-weight:620;color:var(--muted);margin-left:4px}
   .touch-zones {position:absolute;inset:58% 0 0;display:flex;touch-action:none}
   .touch-zones>div {width:50%}
 }
+
+#ball-counter.extra-ball {white-space:pre-line;color:var(--amber)}

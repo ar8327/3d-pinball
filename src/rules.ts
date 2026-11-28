@@ -38,6 +38,7 @@ export class Rules {
   countdown = 0
   wormMultiplier = 1
   extraBalls = 0
+  onExtraBall = false
   extrasAwarded = 0
   kickbacks = [false,false]
   save = 0
@@ -66,7 +67,7 @@ export class Rules {
   get postWarning() { return this.postActive&&this.post<1.8 }
   get scoringFactor() { return this.factor*(this.boostTime>0?2:1) }
   get tilted() { return this.tilt > 0 }
-  get lockLit() { return this.lockReady&&!this.multiball }
+  get lockLit() { return this.lockReady&&!this.multiball&&!this.tilted }
   get objective() {
     const step=`任务 ${this.mission%MISSIONS.length+1}/6：`, m=this.missionInfo
     if(this.tilted)return '摇台过量，本球挡板已停用。'
@@ -263,7 +264,8 @@ export class Rules {
     this.lastBallPoints=this.score-this.ballStart;this.ballStart=this.score;this.ballHits=0
     this.tilt=0;this.tiltMeter=0;this.save=0;this.skill=0;this.multiball=false;this.countdown=0
     this.fuel=1;this.post=this.postRequested=0;this.boostTime=0;this.gravity=0
-    if(this.extraBalls>0){this.extraBalls--;this.emit('extra','额外球出击 · 不消耗本球');return}
+    if(this.extraBalls>0){this.extraBalls--;this.onExtraBall=true;this.emit('extra','额外球出击 · 不消耗本球');return}
+    this.onExtraBall=false
     this.over=this.ball===3
     if(!this.over)this.ball++
     this.emit('drain',this.over?'本局结束':`上球奖励 +${this.lastBonus.toLocaleString('en-US')}`)

@@ -1,4 +1,4 @@
-import { BAT, BUMPERS, HUB, INSERTS, KICKOUT, LANES, LOWER_CENTER, WORM } from './table'
+import { LAUNCH_MARKINGS, BAT, BUMPERS, HUB, INSERTS, KICKOUT, LANES, LOWER_CENTER, WORM } from './table'
 
 export const SURFACE = { x:12.32, y:21.72, center:9.35 }
 export const PALETTE = { cyan:0x55d9ed, amber:0xffc556, red:0xe84a43, white:0xf0ead8, blue:0x268ac7 }
@@ -62,13 +62,13 @@ export function stationArtwork(){
   type('HYPER',INSERTS.kick.x,11.55,27)
   type('OUT',-5.16,3.66,28,'#ce9d8a')
   type('OUT',3.95,3.66,28,'#ce9d8a')
-  ;[3.15,4.36,5.57].forEach(y=>line([[4.89,y-.15],[5.1,y],[5.31,y-.15]],'#64727d',7))
+  ;LAUNCH_MARKINGS.arrows.forEach(y=>line([[4.89,y-.15],[5.1,y],[5.31,y-.15]],'#64727d',7))
   type('LAUNCH',5.10,6.03,27)
-  for(const [i,label] of ['03','02','01'].entries())type(label,5.10,2.22+i*.42,22)
-  type('HYPER',5.10,3.65,22,'#8de6ff')
+  for(const [i,label] of ['03','02','01'].entries())type(label,5.10,LAUNCH_MARKINGS.power[i],22)
+  type('HYPER',5.10,LAUNCH_MARKINGS.hyper,22,'#8de6ff')
   type('MISSION',-3.65,8.27,24,'#bca9ee')
   type('LOCK',-4.02,16.49,26,'#94e7ee')
-  type('FUEL RUN',-3.98,17.0,21,'#c6d88a')
+  type('FUEL RUN',-3.70,12.62,21,'#c6d88a')
   type('Lv.1 → 5',1.0,13.42,23,'#94e7ee')
 
   const {x,y}=HUB

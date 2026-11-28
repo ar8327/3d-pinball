@@ -10,7 +10,7 @@ import type { Pinball } from './physics'
 import type { Event, Lamp } from './rules'
 import { ARCS, BATS, BUMPERS, GRAVITY_POST, HUB, INSERTS, KICKOUT, LANES, LOWER, LOWER_CENTER,
   LEFT_ORBIT, ORBIT_GATE, PLUNGER, POSTS, RADIUS, RAILS, SHOOTER_GATE, SPINNER,
-  TARGETS, WORMS, WORM_COLORS, WELL, FUEL_PASSAGE, LOCK_VAULT, DIVERTER_T, rampAt } from './table'
+  targetFace, TARGET_FACE, TARGETS, WORMS, WORM_COLORS, WELL, FUEL_PASSAGE, LOCK_VAULT, DIVERTER_T, rampAt } from './table'
 import type { Insert } from './table'
 
 const v = (x: number,y: number,h=0) => new T.Vector3(x,h,-y)
@@ -346,7 +346,7 @@ export class TableView {
     TARGETS.forEach((p,i)=>{
       const paint=p.color
       const panel=new T.Group(), f=this.flash(paint,p.x,p.y,.7,.14,true)
-      panel.position.copy(v(p.x,p.y,.31)); panel.rotation.y=.16;this.stage.add(panel)
+      panel.position.copy(v(p.x,p.y,.31)); panel.rotation.y=Math.atan2(p.rise,TARGET_FACE.half);this.stage.add(panel)
       this.box(p.x,p.y,.020,.59,.28,.051,this.dark)
       this.box(0,0,0,.51,.168,.57,this.dark,panel)
       this.box(0,-.101,.025,.43,.045,.41,f.material,panel,false)
@@ -355,6 +355,11 @@ export class TableView {
       if(p.kind==='boost')this.box(0,-.131,-.059,.23,.014,.038,this.chrome,panel,false)
       this.targets.push(panel); this.targetFlashes.push(f)
     })
+    for(const kind of ['fuel','boost']){
+      const targets=TARGETS.filter(p=>p.kind===kind)
+      const a=targetFace(targets[0]).a,b=targetFace(targets.at(-1)!).b
+      this.rod(v(a.x,a.y,.23),v(b.x,b.y,.23),TARGET_FACE.r,this.steel)
+    }
     POSTS.forEach(p=>{
       this.disc(p.x,p.y,.12,p.r,.21,bumperRubber)
       this.torus(p.x,p.y,.153,p.r-.036,.038,bumperRubber)
@@ -378,7 +383,6 @@ export class TableView {
       const m=lightMat(0xb3de76,.2);this.passageLights.push(m)
       this.disc(p.x,p.y,.03,.10,.04,m)
     })
-    for(const side of [-1,1])this.rod(v(FUEL_PASSAGE[0].x+side*.38,14.25,.04),v(FUEL_PASSAGE[0].x+side*.38,16.63,.04),.027,this.railCore,this.stage,false)
     // Lock chamber and the separate diagonal energy chute are real, identifiable outlets.
     this.disc(LOCK_VAULT.x,LOCK_VAULT.y,.035,.36,.06,this.dark)
     this.torus(LOCK_VAULT.x,LOCK_VAULT.y,.1,.34,.045,this.lockLamp)

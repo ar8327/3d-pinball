@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Pinball, STEP } from './physics'
 import type { Ball } from './physics'
+import { ArcadeAudio } from './audio'
 import { Rules } from './rules'
-import { FUEL_PASSAGE, GRAVITY_POST, KICKOUT, PLUNGER, RADIUS, RAMP_MOUTH, TARGETS, WELL, WORM, WORMS, BATS, rampAt } from './table'
+import { targetFace, TARGET_FACE, LAUNCH_MARKINGS, LOCK_VAULT, POSTS, UPPER_BAT, OUTLANE_RIGHT_WALL, FUEL_PASSAGE, GRAVITY_POST, KICKOUT, PLUNGER, RADIUS, RAMP_MOUTH, TARGETS, WELL, WORM, WORMS, BATS, rampAt } from './table'
 
 const run=(g:Pinball,s:number)=>{for(let i=0;i<Math.round(s/STEP);i++)g.step()}
 function place(g:Pinball,x:number,y:number,vx=0,vy=0):Ball{
@@ -119,7 +120,7 @@ describe('第三代：太空机关',()=>{
     const g=new Pinball();g.rules.mission=1;g.rules.tick(68)
     expect(g.rules.fuelLow).toBe(true);expect(g.rules.events.filter(e=>e.cue==='lowFuel')).toHaveLength(1)
     g.rules.tick(20);expect(g.rules.fuel).toBe(0)
-    place(g,FUEL_PASSAGE[0].x,14.2,0,15)
+    place(g,FUEL_PASSAGE[0].x,FUEL_PASSAGE[0].y-.35,0,15)
     run(g,.3)
     expect(g.rules.fuel).toBeGreaterThan(.99);expect(g.rules.progress).toBe(1)
     const lights=g.rules.events.filter(e=>e.cue==='fuel'&&e.level!==undefined).map(e=>e.level)
@@ -173,3 +174,167 @@ describe('第三代：太空机关',()=>{
     }
   })
 })
+
+describe('独立复核回归：中断与几何',()=>{
+  it.each([.54,.59,.679])('斜坡进度 %s 时 Tilt 不冻结、不锁球，并能结算',t=>{
+    const g=new Pinball();g.rules.lightLock()
+    const b=place(g,RAMP_MOUTH.x,RAMP_MOUTH.y-.05,0,17)
+    while(b.mode!=='ramp'||b.t<t)g.step()
+    g.nudge();g.nudge();g.nudge()
+    expect(g.rules.lockLit).toBe(false)
+    for(let i=0;i<2400&&b.mode==='ramp';i++)g.step()
+    expect(b.mode).toBe('play');expect(g.rules.lock).toBe(0)
+    b.y=.5;g.step();expect(g.rules.ball).toBe(2);ledger(g)
+  })
+  it('第二次锁球倒计时 Tilt 取消待释放球与保球，不启动多球演出',()=>{
+    const g=new Pinball();lock(g);run(g,.32);lock(g)
+    expect(g.pendingSpawns).toBe(2)
+    g.nudge();g.nudge();g.nudge();g.step()
+    expect(g.pendingSpawns).toBe(0);expect(g.rules.countdown).toBe(0)
+    expect(g.rules.multiball).toBe(false);expect(g.rules.save).toBe(0)
+    expect(g.balls[0].mode).toBe('play');ledger(g)
+    expect(g.rules.events.some(e=>e.cue==='multiball')).toBe(false)
+    g.balls[0].y=.5;g.step();expect(g.rules.ball).toBe(2)
+  })
+  it('已释放三球 Tilt 保持真实球数；全部正在补发时 Tilt 能正确结算',()=>{
+    for(const drainAll of [false,true]){
+      const g=new Pinball();lock(g);run(g,.32);lock(g);run(g,1.95)
+      if(drainAll){g.balls.forEach(b=>b.y=.5);g.step();expect(g.pendingSpawns).toBe(3)}
+      g.nudge();g.nudge();g.nudge();g.step();ledger(g)
+      expect(g.pendingSpawns).toBe(0)
+      if(drainAll)expect(g.rules.ball).toBe(2)
+      else {expect(g.balls.length).toBe(3);expect(g.rules.multiball).toBe(true);expect(g.rules.save).toBe(0)}
+    }
+  })
+  it.each([4.02,4.10,4.18])('右侧 x=%s 从上挡板轴座落过斜坡入口柱，无停滞',x=>{
+    const g=new Pinball(),b=place(g,x,11.8,0,-.2)
+    let maxIdle=0
+    for(let i=0;i<1800&&b.y>7.2;i++){g.step();maxIdle=Math.max(maxIdle,b.idle)}
+    expect(b.y).toBeLessThan(7.2);expect(maxIdle).toBeLessThan(.3)
+  })
+  it.each([4,5,6,7,8,9])('立靶 %s 顶部和相邻间隙轻落不会陷入重复脱困',index=>{
+    const p=TARGETS[index]
+    for(const dx of [-.21,0,.21,.36]){
+      const g=new Pinball(),b=place(g,p.x+dx,p.y+.40,0,-.05)
+      let escaped=false,maxIdle=0
+      for(let i=0;i<2400;i++){
+        g.step();maxIdle=Math.max(maxIdle,b.idle)
+        if(b.y<p.y-.9||b.mode!=='play'){escaped=true;break}
+      }
+      expect(escaped,`靶 ${index} dx ${dx} ${JSON.stringify(b)}`).toBe(true)
+      expect(maxIdle).toBeLessThan(1.4)
+    }
+  })
+  it('金色虫洞出射偏左，避开燃料靶顶并回到可玩区域',()=>{
+    const g=new Pinball(),p=WORMS[1],b=place(g,p.x,p.y)
+    g.step();for(let i=0;i<280&&b.mode==='worm';i++)g.step()
+    expect(b.vx).toBeLessThan(-5);expect(b.vy).toBeLessThan(-8)
+    run(g,1.5);expect(b.y).toBeLessThan(16.5);expect(b.idle).toBeLessThan(.5)
+  })
+  it('Extra Ball 使用期间持久标记，下一次普通换球清除',()=>{
+    const r=new Rules();r.ball=3;r.extraBalls=1;r.settle()
+    expect(r.ball).toBe(3);expect(r.onExtraBall).toBe(true);expect(r.over).toBe(false)
+    r.tick(20);expect(r.onExtraBall).toBe(true)
+    r.settle();expect(r.onExtraBall).toBe(false);expect(r.over).toBe(true)
+  })
+  it('引力井浅擦边不计进出，深进入后一次出井只计一次',()=>{
+    const g=new Pinball();g.rules.gravity=12;g.rules.mission=4
+    const b=place(g,WELL.x+WELL.r*.98,WELL.y)
+    for(let i=0;i<10;i++){
+      b.x=WELL.x+WELL.r*(i%2?.99:1.01);b.y=WELL.y;b.vx=b.vy=0;g.step()
+    }
+    expect(g.rules.progress).toBe(0)
+    b.x=WELL.x+WELL.r*.8;g.step();b.x=WELL.x+WELL.r*1.01;g.step()
+    expect(g.rules.progress).toBe(1)
+    for(let i=0;i<10;i++){b.x=WELL.x+WELL.r*(i%2?.99:1.01);g.step()}
+    expect(g.rules.progress).toBe(1)
+  })
+  it('极轻功率 0.100～0.105 全部从顶弧自然回落，不嵌止回门',()=>{
+    for(let i=0;i<=10;i++){
+      const g=new Pinball();g.plunger(true);g.charge=.100+i*.0005;g.plunger(false)
+      run(g,4.2)
+      expect(g.balls[0].mode,`功率 ${.100+i*.0005}`).toBe('ready')
+      expect(g.balls[0].x).toBe(PLUNGER.x);expect(g.boundaryRecoveries).toBe(0)
+    }
+  })
+})
+
+
+describe('独立复核回归：可见几何与声音',()=>{
+  it('右侧通道净宽达标，燃料灯避开锁球舱和默认视角高架投影',()=>{
+    const wall=OUTLANE_RIGHT_WALL.a.x-OUTLANE_RIGHT_WALL.r
+    expect(wall-POSTS[1].x-POSTS[1].r).toBeGreaterThanOrEqual(.57)
+    expect(wall-UPPER_BAT.x-UPPER_BAT.radius).toBeGreaterThanOrEqual(.54)
+    for(const lamp of FUEL_PASSAGE){
+      expect(Math.hypot(lamp.x-LOCK_VAULT.x,lamp.y-LOCK_VAULT.y)).toBeGreaterThan(.36+.1)
+      for(let i=0;i<=500;i++){
+        const p=rampAt(i/500)
+        if(Math.abs(lamp.x-p.x)<.60)expect(Math.abs(lamp.y-p.y-p.z/Math.tan(53*Math.PI/180))).toBeGreaterThan(.16)
+      }
+    }
+  })
+  it('增压靶外壳与所有低空斜坡轨道有真实三维净空',()=>{
+    for(let i=0;i<=1000;i++){
+      const t=i/1000,p=rampAt(t),a=rampAt(t-.003),b=rampAt(t+.003)
+      const length=Math.hypot(b.x-a.x,b.y-a.y)||1,nx=-(b.y-a.y)/length,ny=(b.x-a.x)/length
+      const flare=Math.max(0,1-t/.095)
+      for(const [j,d] of [-.27,.27,-.47-flare*.42,.47+flare*.42].entries()){
+        const x=p.x+nx*d,y=p.y+ny*d,z=p.z+(j<2?.058:.38),radius=j<2?.057:.041
+        for(const target of TARGETS.filter(p=>p.kind==='boost')){
+          const dx=Math.max(0,Math.abs(x-target.x)-.29),dy=Math.max(0,Math.abs(y-target.y)-.15),dz=Math.max(0,z-.62,-z)
+          expect(Math.hypot(dx,dy,dz)).toBeGreaterThan(radius)
+        }
+      }
+    }
+  })
+  it('立靶连续斜面消除齿槽，发球道文字与指引箭头留白',()=>{
+    for(const kind of ['fuel','boost']){
+      const bank=TARGETS.filter(p=>p.kind===kind)
+      for(let i=0;i<bank.length-1;i++){
+        expect(targetFace(bank[i]).b.x).toBeCloseTo(targetFace(bank[i+1]).a.x,12)
+        expect(targetFace(bank[i]).b.y).toBeCloseTo(targetFace(bank[i+1]).a.y,12)
+        expect(bank[i].rise/TARGET_FACE.half).toBeLessThan(0)
+      }
+    }
+    for(const y of LAUNCH_MARKINGS.arrows)for(const label of [...LAUNCH_MARKINGS.power,LAUNCH_MARKINGS.hyper])expect(Math.abs(y-label)).toBeGreaterThan(.3)
+  })
+  it('暂停立即停止预排声音，后台 suspend / 前台 resume 不重放旧音；燃料完成和弦不被限流',async()=>{
+    const parameter=()=>({value:0,setValueAtTime:vi.fn(),setTargetAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn(),cancelScheduledValues:vi.fn(),cancelAndHoldAtTime:vi.fn()})
+    const node=()=>({connect:vi.fn(function(this:unknown,n:unknown){return n}),gain:parameter(),frequency:parameter(),Q:parameter(),pan:parameter(),delayTime:parameter(),threshold:parameter(),ratio:parameter(),attack:parameter(),release:parameter(),start:vi.fn(),stop:vi.fn(),onended:null})
+    class Context {
+      state='running';currentTime=1;sampleRate=60;destination=node()
+      createGain=node;createOscillator=node;createBiquadFilter=node;createStereoPanner=node;createDynamicsCompressor=node;createDelay=node;createBufferSource=node
+      createBuffer(){return {getChannelData:()=>new Float32Array(60)}}
+      async suspend(){this.state='suspended'}
+      async resume(){this.state='running'}
+    }
+    vi.stubGlobal('AudioContext',Context);vi.stubGlobal('window',{setInterval:vi.fn()})
+    try{
+      const a=new ArcadeAudio();await a.unlock();a.setMode(0,false,true);a.setGravity(true)
+      a.play({cue:'fuel',level:5});expect(a.status().voices).toBe(1)
+      a.play({cue:'fuel',level:5});expect(a.status().voices).toBe(1)
+      a.play({cue:'fuel'});expect(a.status().voices).toBe(7)
+      a.setPaused(true);a.setMode(0,false,false);a.setGravity(false)
+      expect(a.status()).toMatchObject({playing:false,gravity:false,silenced:true,voices:0})
+      a.setMode(0,false,true);a.setGravity(true);a.play({cue:'countdown'})
+      await a.suspend();expect(a.status()).toMatchObject({state:'suspended',playing:false,gravity:false,voices:0})
+      await a.resume();expect(a.status()).toMatchObject({state:'running',playing:false,gravity:false,voices:0})
+    }finally{vi.unstubAllGlobals()}
+  })
+})
+
+it('300 秒自动实玩不靠楔形脱困循环继续，球数与边界稳定',()=>{
+  let g=new Pinball(),launches=0,recoveries=0
+  for(let i=0;i<180000;i++){
+    if(g.rules.over){recoveries+=g.boundaryRecoveries;g=new Pinball()}
+    if(g.balls.some(b=>b.mode==='ready')&&!g.charging){g.plunger(true);launches++}
+    if(g.charge>.30+(launches%3)*.27)g.plunger(false)
+    for(const side of [0,1] as const)g.flip(side,g.balls.some(b=>b.mode==='play'&&b.y<3.7&&b.y>2.4&&b.vy<0&&(side===0?b.x<0:b.x>0)))
+    const stuck=g.balls.filter(b=>b.idle>1.4)
+    g.step();g.rules.events.length=0
+    if(stuck.some(b=>b.idle===0&&b.vy===5.8))throw new Error(`第 ${i} 步依赖脱困：${JSON.stringify(stuck)}`)
+    if(g.ballBudget>(g.rules.multiball?3:1))throw new Error('非法增球')
+    for(const b of g.balls)if(![b.x,b.y,b.vx,b.vy].every(Number.isFinite))throw new Error('非有限值')
+  }
+  expect(recoveries+g.boundaryRecoveries).toBe(0);expect(launches).toBeGreaterThan(0)
+},15000)

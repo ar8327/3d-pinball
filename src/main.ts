@@ -112,7 +112,13 @@ function prefs(persist=true){
   if(persist)put('settings',settings)
 }
 prefs(false)
-const unlock=()=>{void audio.unlock()}
+function syncAudio(){
+  audio.setPaused(game.paused||document.hidden)
+  const active=game.started&&!game.paused&&!game.rules.over&&!document.hidden
+  audio.setGravity(active&&game.rules.gravity>0&&!game.rules.tilted)
+  audio.setMode(settings.track,game.rules.hotMusic,active)
+}
+const unlock=()=>{void audio.unlock().then(syncAudio)}
 function archive(){
   if(saved||!game.rules.score)return
   saved=true;records=[...records,game.rules.score].sort((a,b)=>b-a).slice(0,5)
@@ -122,7 +128,7 @@ function renderRecords(){el('leaderboard').innerHTML=records.length?records.map(
 renderRecords()
 function restart(){
   archive();releaseControls();game=new Pinball(best);view.clearBalls()
-  saved=false;unlock();game.start();signalUntil=0
+  saved=false;unlock();game.start();signalUntil=0;syncAudio()
 }
 function cycleCamera(){settings.camera=(settings.camera+1)%CAMERA_LABELS.length;prefs()}
 function toggleMute(){settings.mute=!settings.mute;prefs()}
@@ -130,6 +136,7 @@ function pause(){
   if(!game.started||game.rules.over)return
   game.paused=!game.paused
   if(game.paused)releaseControls()
+  syncAudio()
 }
 startButton.onclick=()=>{if(game.started)restart();else {unlock();game.start()}}
 pauseButton.onclick=pause
@@ -187,7 +194,12 @@ window.addEventListener('keydown',e=>{
 })
 window.addEventListener('keyup',e=>{if(held.delete(e.code)){e.preventDefault();sync(keys[e.code])}})
 window.addEventListener('blur',releaseControls)
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&game.started&&!game.paused&&!game.rules.over)pause()})
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+    if(game.started&&!game.paused&&!game.rules.over)pause()
+    syncAudio();void audio.suspend()
+  }else {syncAudio();void audio.resume()}
+})
 function hold(id:string,a:Action){
   const node=el(id)
   node.addEventListener('pointerdown',e=>{
@@ -217,7 +229,8 @@ function display(now:number){
   if(r.best>best){best=r.best;put('best',best)}
   if(r.over)archive()
   set('mission-name',r.missionInfo.title);set('mission-hint',r.objective)
-  set('ball-counter',r.ball+' / 3');set('factor','×'+r.scoringFactor);set('rank',RANKS[r.rank])
+  set('ball-counter',r.ball+' / 3'+(r.onExtraBall?'\n额外球':''));set('factor','×'+r.scoringFactor);set('rank',RANKS[r.rank])
+  el('ball-counter').classList.toggle('extra-ball',r.onExtraBall)
   set('shield',r.tilted?'已停用':r.postActive?'防漏柱 '+Math.ceil(r.post)+'s':r.save>0?Math.ceil(r.save)+'s':r.kickbacks.some(Boolean)?['左','右'].filter((_,i)=>r.kickbacks[i]).join(' / ')+'外道':'未激活')
   el('shield').classList.toggle('on',!r.tilted&&(r.postActive||r.save>0||r.kickbacks.some(Boolean)))
   set('lock-status',r.countdown>0?'3 球出击 · '+r.countdown.toFixed(1)+'s':r.multiball?'三球激战':`${r.lock}/2 · ${r.lockLit?'LOCK 已亮':'清盾点亮'}`)
@@ -245,10 +258,9 @@ function loop(now:number){
   requestAnimationFrame(loop);animationFrames++
   const dt=Math.min(.24,(now-previous)/1000);previous=now
   if(!captureHold)game.update(dt)
-  audio.setGravity(game.rules.gravity>0&&!game.paused&&!game.rules.over&&!game.rules.tilted)
-  audio.setMode(settings.track,game.rules.hotMusic,game.started&&!game.paused&&!game.rules.over)
+  syncAudio()
   for(const e of game.rules.events.splice(0)){
-    view.event(e);audio.play(e)
+    view.event(e);if(!game.paused&&!document.hidden)audio.play(e)
     if(e.headline){
       const level=['tilt','multiball','countdown','lock','extra'].includes(e.cue)?3:['skill','mission','jackpot','drain'].includes(e.cue)?2:1
       if(now>=signalUntil||level>=priority){signal=e.headline;signalUntil=now+(level>=2?3100:2100);priority=level}
@@ -268,7 +280,7 @@ if(new URLSearchParams(location.search).has('verify')){
   }
   Object.assign(window,{__pinballDebug:{
     snapshot:()=>({animationFrames,renderFrames,
-      game:{pending:game.pendingSpawns,countdown:game.rules.countdown,lock:game.rules.lock,fuel:game.rules.fuel,hyper:game.rules.hyper,gravity:game.rules.gravity,bumperTier:game.rules.bumperTier,extras:game.rules.extraBalls,teleports:game.rules.wormMultiplier,started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
+      game:{pending:game.pendingSpawns,countdown:game.rules.countdown,lock:game.rules.lock,fuel:game.rules.fuel,hyper:game.rules.hyper,gravity:game.rules.gravity,bumperTier:game.rules.bumperTier,extras:game.rules.extraBalls,onExtraBall:game.rules.onExtraBall,teleports:game.rules.wormMultiplier,started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
         flips:[...game.flips],charging:game.charging,angles:game.bats.map(b=>b.angle),ball:game.rules.ball,post:game.rules.postActive,
         balls:game.balls.map(({x,y,z,mode,vx,vy})=>({x,y,z,mode,vx,vy})),score:game.rules.score,mission:game.rules.mission,progress:game.rules.progress,
         lamps:game.rules.guidance,multiball:game.rules.multiball,jackpot:game.rules.jackpot},

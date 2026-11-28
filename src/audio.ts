@@ -23,6 +23,26 @@ export class ArcadeAudio {
   private intense = false
   private playing = false
   private track = 0
+  private blocked = false
+  private paused = false
+  private gravityActive = false
+  private readonly voices = new Set<AudioScheduledSourceNode>()
+  private voice(source:AudioScheduledSourceNode){
+    this.voices.add(source);source.onended=()=>this.voices.delete(source)
+  }
+  private stopVoices(){
+    for(const source of this.voices)source.stop()
+    this.voices.clear()
+    if(this.ctx)this.next=this.ctx.currentTime+.026
+  }
+  async suspend(){
+    this.setPaused(true);this.blocked=true;this.setGravity(false);this.playing=false;this.stopVoices()
+    if(this.ctx?.state==='running')await this.ctx.suspend()
+  }
+  async resume(){
+    this.blocked=false
+    if(this.ctx?.state==='suspended')await this.ctx.resume()
+  }
 
   async unlock() {
     if(!this.ctx) {
@@ -54,7 +74,7 @@ export class ArcadeAudio {
       for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
       window.setInterval(()=>this.schedule(),32)
     }
-    if(this.ctx.state!=='running') await this.ctx.resume().catch(()=>{})
+    if(!this.blocked&&this.ctx.state!=='running') await this.ctx.resume().catch(()=>{})
     this.setLevels(this.bgm,this.sfx,this.mute)
   }
   setLevels(bgm:number,sfx:number,mute:boolean) {
@@ -63,16 +83,27 @@ export class ArcadeAudio {
     const t=this.ctx.currentTime
     this.music!.gain.setTargetAtTime(bgm*.64,t,.044)
     this.fx!.gain.setTargetAtTime(sfx*.82,t,.034)
-    this.master!.gain.setTargetAtTime(mute?0:.79,t,.055)
+    this.master!.gain.setTargetAtTime(mute||this.paused?0:.79,t,.055)
     this.space!.gain.setTargetAtTime(mute?0:.84,t,.055)
   }
+  setPaused(paused:boolean){
+    if(this.paused===paused)return
+    this.paused=paused
+    if(!this.ctx)return
+    const t=this.ctx.currentTime
+    this.master!.gain.cancelScheduledValues(t)
+    this.master!.gain.setValueAtTime(paused||this.mute?0:.79,t)
+  }
   setGravity(active:boolean) {
+    this.gravityActive=active&&!this.blocked
     if(!this.ctx||!this.wellHum||!this.wellPan)return
     const t=this.ctx.currentTime
-    this.wellHum.gain.setTargetAtTime(active?.035:0,t,.12)
+    this.wellHum.gain.cancelScheduledValues(t)
+    if(this.gravityActive)this.wellHum.gain.setTargetAtTime(.035,t,.12)
+    else this.wellHum.gain.setValueAtTime(0,t)
     this.wellPan.pan.setTargetAtTime(Math.sin(t*2.4)*.6,t,.04)
   }
-  status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute } }
+  status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute,playing:this.playing,gravity:this.gravityActive,silenced:this.paused,voices:this.voices.size } }
   setMode(track:number,intense:boolean,playing:boolean) {
     if(this.track!==track) { this.track=track;this.step=0 }
     if(this.intense!==intense&&this.ctx&&this.musicColor) {
@@ -80,7 +111,8 @@ export class ArcadeAudio {
       f.cancelAndHoldAtTime(now)
       f.exponentialRampToValueAtTime(intense?6200:2600,now+(intense?.68:.45))
     }
-    this.intense=intense;this.playing=playing
+    if(this.playing&&!playing)this.stopVoices()
+    this.intense=intense;this.playing=playing&&!this.blocked
   }
   private tone(f:number,g:number,t:number,len:number,vol:number,shape:OscillatorType,cut:number,fx=false,wet=0,pan=0,openTo?:number) {
     const c=this.ctx!,o=c.createOscillator(),amp=c.createGain(),lp=c.createBiquadFilter(),p=c.createStereoPanner()
@@ -96,7 +128,7 @@ export class ArcadeAudio {
       const send=c.createGain();send.gain.value=wet*(fx?this.sfx*.82:this.bgm*.64)
       p.connect(send).connect(this.space!)
     }
-    o.start(t);o.stop(t+len+.02)
+    this.voice(o);o.start(t);o.stop(t+len+.02)
   }
   private hiss(t:number,len:number,vol:number,freq:number,fx=false,pan=0) {
     const c=this.ctx!,n=c.createBufferSource(),bp=c.createBiquadFilter(),amp=c.createGain(),p=c.createStereoPanner()
@@ -104,7 +136,7 @@ export class ArcadeAudio {
     amp.gain.setValueAtTime(.0001,t);amp.gain.linearRampToValueAtTime(vol,t+.002)
     amp.gain.exponentialRampToValueAtTime(.0001,t+len)
     n.connect(bp).connect(amp).connect(p).connect(fx?this.fx!:this.music!)
-    n.start(t,Math.random()*.6);n.stop(t+len+.015)
+    this.voice(n);n.start(t,Math.random()*.6);n.stop(t+len+.015)
   }
   private schedule() {
     if(this.ctx?.state!=='running')return
@@ -152,7 +184,7 @@ export class ArcadeAudio {
   play(e:Event) {
     if(!this.ctx||this.ctx.state!=='running'||this.mute||!this.sfx)return
     const now=this.ctx.currentTime, interval=spacing[e.cue]
-    if(interval) {
+    if(interval&&!(e.cue==='fuel'&&e.level===undefined)) {
       if(now-(this.lastHit[e.cue]??-Infinity)<interval)return
       this.lastHit[e.cue]=now
     }

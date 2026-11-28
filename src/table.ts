@@ -4,7 +4,7 @@ export const LOWER_CENTER = -.61
 export const BAT = { x: 2.40, y: 2.47, length: 1.95, radius: .19, rest: -.39, up: .55 }
 export const POST_UP = 7
 export const GRAVITY_POST = { x:LOWER_CENTER, y:1.78, r:.27 }
-export const UPPER_BAT = { x:3.84, y:10.96, length:1.27, radius:.15, rest:-.56, up:.42 }
+export const UPPER_BAT = { x:3.68, y:10.96, length:1.27, radius:.15, rest:-.56, up:.42 }
 export const BATS = [
   {...BAT,x:LOWER_CENTER-BAT.x,dir:1,side:0},
   {...BAT,x:LOWER_CENTER+BAT.x,dir:-1,side:1},
@@ -12,6 +12,7 @@ export const BATS = [
 ] as const
 export const OUTLANE_LINE = 4.08
 export const DRAIN_LINE = .68
+export const LAUNCH_MARKINGS = {arrows:[4.15,4.95,5.65],power:[2.22,2.64,3.06],hyper:3.65}
 export const PLUNGER = { x: 5.10, y: 1.34 }
 export const BUMPERS = [
   { x:-2.65, y:14.20, r:.72, color:'#df4140' },
@@ -25,18 +26,27 @@ const bank = (xs:number[],y:number,rise:number) => xs.map((x,i)=>({x,y:y+rise*i}
 export const TARGET_BANKS = [
   { kind:'shield', color:0xe14945, targets:bank([-2.45,-1.63,-.81,.01],10.18,.19) },
   { kind:'fuel', color:0x3b9edf, targets:bank([2.06,2.86,3.66],17.19,-.14) },
-  { kind:'boost', color:0xf1b747, targets:bank([.43,1.17,1.91],9.10,-.13) },
+  { kind:'boost', color:0xf1b747, targets:bank([-.40,.25,.90],9.10,-.13) },
   { kind:'mission', color:0x9c82ef, targets:[{x:-3.70,y:8.84}] },
 ] as const
-export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot})))
-export const TARGET_FACE = {half:.23,rise:.037,r:.066}
+export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot,rise:kind==='fuel'?-.14/.8*.23:kind==='boost'?-.13/.65*.23:.037})))
+export const TARGET_FACE = {half:.23,r:.066}
+export function targetFace(p:typeof TARGETS[number]) {
+  const bank=TARGET_BANKS.find(bank=>bank.kind===p.kind)!.targets
+  const joined=p.kind==='fuel'||p.kind==='boost'
+  // A continuous sloping face between standing plates removes ball-sized scallops.
+  const left=joined&&p.slot>0?(bank[p.slot-1].x+p.x)/2:p.x-TARGET_FACE.half
+  const right=joined&&p.slot<bank.length-1?(bank[p.slot+1].x+p.x)/2:p.x+TARGET_FACE.half
+  const at=(x:number)=>({x,y:p.y+(x-p.x)*p.rise/TARGET_FACE.half})
+  return {a:at(left),b:at(right)}
+}
 export const WORM = { x:-4.29, y:11.95, r:.46 }
 export const WORMS = [WORM, {x:3.82,y:15.37,r:.40}, {x:2.65,y:18.55,r:.35}] as const
 export const WORM_COLORS = [0x40dbe9,0xb28aff,0xffc656]
 export const KICKOUT = { x:1.00, y:12.29, r:.44 }
 export const KICK_EXIT = {x:-2.95,y:4.1}
 export const WELL = {x:-.69,y:6.52,r:1.65}
-export const FUEL_PASSAGE = Array.from({length:6},(_,i)=>({x:-3.95,y:14.55+i*.37}))
+export const FUEL_PASSAGE = Array.from({length:6},(_,i)=>({x:-3.70,y:12.95+i*.37}))
 export const LOCK_VAULT = {x:-4.15,y:15.64}
 export const DIVERTER_T = .55
 export const LEFT_ORBIT = { x:-5.11, y:8.15, half:.31, width:1.00, gateY:14.62 }
@@ -48,7 +58,7 @@ export const INSERTS = {
   worm:{x:-3.93,y:10.92,az:-.25},
   shield:{x:-1.85,y:9.61,az:0},
   fuel:{x:2.65,y:16.37,az:.47},
-  boost:{x:1.04,y:8.20,az:0},
+  boost:{x:.25,y:8.20,az:0},
   kick:{x:.5,y:11.93,az:0},
 } as const
 export type Insert = keyof typeof INSERTS
@@ -67,7 +77,7 @@ export const EXTRA_BALL_FEEDS = [
   { x: KICKOUT.x-.21, y: KICKOUT.y-.22, vx: -4.73, vy: -5.7 },
 ] as const
 export const SPINNER = { x: 1.47, y: 10.05 }
-export const RAMP_MOUTH = { x: 2.80, y: 7.94 }
+export const RAMP_MOUTH = { x: 2.58, y: 7.94 }
 export const RAMP_END = { x: -4.03, y: 3.91 }
 export const RAMP_ENTRY_HALF = .81
 export const POSTS = [

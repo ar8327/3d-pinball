@@ -243,12 +243,40 @@ try {
   await page.evaluate(()=>{const a=window.__pinballDebug;a.gravityShot();a.advance(.18)})
   const well=await state()
   assert(Math.hypot(well.game.balls[0].vx,well.game.balls[0].vy)>1)
+  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
+  await page.keyboard.press('p')
+  assert.deepEqual(await page.evaluate(()=>{
+    const a=window.__pinballDebug.snapshot().audio
+    return [a.playing,a.gravity,a.silenced,a.voices]
+  }),[false,false,true,0])
+  await page.keyboard.press('p')
+  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
+  const hiddenAudio=await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,get:()=>true})
+    document.dispatchEvent(new Event('visibilitychange'))
+    return window.__pinballDebug.snapshot().audio
+  })
+  assert(!hiddenAudio.playing&&!hiddenAudio.gravity&&hiddenAudio.silenced&&hiddenAudio.voices===0)
+  await wait(()=>window.__pinballDebug.snapshot().audio.state==='suspended')
+  await page.evaluate(()=>{
+    delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await wait(()=>window.__pinballDebug.snapshot().audio.state==='running')
+  const foreground=await state()
+  assert(foreground.game.paused&&!foreground.audio.playing&&!foreground.audio.gravity&&foreground.audio.voices===0)
+  await page.keyboard.press('p')
+  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
   await page.locator('#settings-toggle').click()
   await page.locator('#quality').selectOption('2')
   await page.locator('#bloom').uncheck()
   await page.getByRole('button',{name:'关闭设置'}).click()
   await wait(()=>window.__pinballDebug.snapshot().quality===2)
   await screen('05-gravity-wormhole.png')
+  for(let i=0;i<2;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.hyperShot();a.advance(.56)})
+  assert.equal((await state()).game.extras,1)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.5)})
+  await wait(()=>window.__pinballDebug.snapshot().game.onExtraBall&&document.querySelector('#ball-counter').textContent.includes('额外球'))
   await page.evaluate(()=>{window.__pinballDebug.holdFrame(false);window.__pinballDebug.endGame()})
   await wait(()=>window.__pinballDebug.snapshot().game.over&&!document.querySelector('#table-message').hidden)
   assert(Number(await page.evaluate(()=>JSON.parse(localStorage.getItem('cadet:best'))))>=multi.game.score)
@@ -288,7 +316,7 @@ try {
   assert.equal(await phone.evaluate(()=>typeof window.__pinballDebug), 'undefined')
   assert.deepEqual(errors, [])
   assert.deepEqual(foreign, [])
-  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, v3:{idleFrames:idleAfter.renderFrames-idleBefore.renderFrames,hyperLaunchScore:hyperLaunch.game.score,fuel:fuel.game.fuel,wormExit:worm.game.balls[0],gravitySeconds:gravity.game.gravity,gravityVelocity:well.game.balls[0],lockWarning:locked.game.countdown}, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
+  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, v3:{backgroundAudioSilent:true,extraBallBadge:true,idleFrames:idleAfter.renderFrames-idleBefore.renderFrames,hyperLaunchScore:hyperLaunch.game.score,fuel:fuel.game.fuel,wormExit:worm.game.balls[0],gravitySeconds:gravity.game.gravity,gravityVelocity:well.game.balls[0],lockWarning:locked.game.countdown}, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))
 } finally {
