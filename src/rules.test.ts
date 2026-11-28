@@ -71,8 +71,9 @@ describe('星核与叠加战役',()=>{
       const g=new Pinball();g.start();melt(g.rules)
       tick(g,tiltAt)
       expect(g.ballBudget).toBeLessThanOrEqual(3)
-      if(tiltAt>1)g.balls.forEach(b=>{b.y=.4;b.mode='play'})
+      if(tiltAt>1)g.balls.slice(1).forEach(b=>{b.y=.4;b.mode='play'})
       g.step()
+      g.balls[0].mode='play'
       for(let i=0;i<4;i++)g.nudge()
       g.step();expect(g.pendingSpawns).toBe(0);expect(g.rules.countdown).toBe(0)
       for(const b of g.balls){b.y=.4;b.mode='play'}
@@ -97,6 +98,7 @@ it('流星雨把机关基础得分精确乘三，并独立累计奖池',()=>{
 
 it('Tilt 中止三球倒数后，下一球仍能再次击破星核',()=>{
   const g=new Pinball();g.start();melt(g.rules);tick(g,.3)
+  g.balls[0].mode='play'
   for(let i=0;i<4;i++)g.nudge()
   g.step();expect(g.rules.multiball).toBe(false);expect(g.pendingSpawns).toBe(0)
   Object.assign(g.balls[0],{mode:'play',x:0,y:.4});g.step()
@@ -125,4 +127,68 @@ it('青靶需要两颗不同靶位，重复擦同一靶不补满外盾',()=>{
   expect(r.kickbacks).toEqual([false,false]);expect(r.postRequested).toBe(0)
   r.hit('target',0,0,4);expect(r.kickbacks).toEqual([true,true]);expect(r.postRequested).toBe(12)
   expect(r.shieldMask).toBe(0)
+})
+
+describe('独立复核边界回归',()=>{
+  it.each([12,15])('%i 秒多球倒数中漏球，释放序列仍补齐三球且不消耗复活',protection=>{
+    const g=new Pinball();g.start();g.rules.startMultiball(protection)
+    tick(g,.3);expect(g.pendingSpawns).toBe(2)
+    Object.assign(g.balls[0],{mode:'play',x:0,y:.4,vx:0,vy:0})
+    g.step();expect(g.balls).toHaveLength(0);expect(g.pendingSpawns).toBe(3)
+    expect(g.rules.ball).toBe(1);expect(g.rules.totalRevives).toBe(0)
+    while(g.rules.countdown>0){g.step();expect(g.ballBudget).toBe(3)}
+    expect(g.rules.save).toBeCloseTo(protection)
+    tick(g,.8);expect(g.balls).toHaveLength(3);expect(g.pendingSpawns).toBe(0)
+    expect(g.rules.totalMultiballs).toBe(1)
+  })
+  it.each([[12,15],[15,12]])('倒数期间叠加 %i / %i 秒保球取大值，释放不重复', (first,second)=>{
+    const g=new Pinball();g.start();g.rules.startMultiball(first);tick(g,.3)
+    const countdown=g.rules.countdown
+    g.rules.startMultiball(second)
+    expect(g.rules.multiProtection).toBe(15);expect(g.rules.countdown).toBe(countdown)
+    while(g.rules.countdown>0)g.step()
+    expect(g.rules.save).toBeCloseTo(15)
+    tick(g,.5);expect(g.balls).toHaveLength(3);expect(g.ballBudget).toBe(3)
+    expect(g.rules.totalMultiballs).toBe(1)
+  })
+  it('释放倒数结束不会缩短已有更长保球',()=>{
+    const g=new Pinball();g.rules.startMultiball();g.rules.save=20
+    tick(g,1.3);expect(g.rules.save).toBeCloseTo(18.7)
+  })
+  it('待发及约束轨道中摇台不扣 Tilt，进入自由场才响应',()=>{
+    const g=new Pinball();g.start()
+    for(const mode of ['ready','shooter','orbit','ramp','scoop','revive'] as const){
+      g.balls[0].mode=mode
+      for(let i=0;i<5;i++)g.nudge()
+      expect(g.rules.tiltMeter).toBe(0);expect(g.rules.tilted).toBe(false)
+    }
+    expect(g.nudges).toBe(0);expect(g.rules.events).toHaveLength(0)
+    g.balls[0].mode='play';g.nudge();expect(g.rules.tiltMeter).toBe(1)
+  })
+  it.each(['tilt','over'] as const)('%s 状态下普通与高能发射均不修改规则',state=>{
+    const r=new Rules();if(state==='tilt')r.tilt=1;else r.over=true
+    r.launch();r.launch(true)
+    expect([r.save,r.skill,r.combo,r.maxCombo,r.comboWindow,r.score]).toEqual([0,0,0,0,0,0])
+    expect(r.entryPending).toBe(false);expect(r.events).toHaveLength(0)
+  })
+  it('飞轮每圈独立升调，续窗不涨 Combo，窗口结束和结算重置音阶',()=>{
+    const r=new Rules()
+    for(let i=0;i<7;i++)r.hit('spinner',0,0)
+    expect(r.events.filter(e=>e.cue==='spinner').map(e=>e.level)).toEqual([1,2,3,4,5,6,7])
+    expect(r.combo).toBe(1);expect(r.spinNote).toBe(7)
+    r.tick(13);expect(r.spinNote).toBe(0)
+    r.hit('spinner',0,0);expect(r.spinNote).toBe(1)
+    r.settle();expect(r.spinNote).toBe(0)
+  })
+  it('Hub 终极战四格使用不同路线数，重复命中不推进，大奖清零',()=>{
+    const r=new Rules();r.progress=3;expect(r.missionProgress).toBe(3)
+    r.wizard=45;r.targets.fill(true);expect(r.missionInfo.total).toBe(4)
+    expect(r.missionProgress).toBe(0)
+    r.hit('orbit',0,0);r.hit('orbit',0,0);expect(r.missionProgress).toBe(1)
+    r.hit('ramp',0,0);expect(r.missionProgress).toBe(2)
+    r.hit('core',0,0);expect(r.missionProgress).toBe(3)
+    r.hit('scoop',0,0);expect(r.missionProgress).toBe(0)
+    expect(r.events.some(e=>e.headline==='MEGA SUPERNOVA!')).toBe(true)
+    r.wizard=0;expect(r.missionProgress).toBe(3)
+  })
 })

@@ -83,7 +83,7 @@ export class Pinball {
     }
   }
   nudge(direction?:-1|1) {
-    if (!this.started || this.paused || !this.rules.nudge()) return
+    if (!this.started || this.paused || !this.balls.some(b=>b.mode==='play') || !this.rules.nudge()) return
     this.nudges++
     for (const b of this.balls) if (b.mode === 'play') {
       const push=direction ?? (Math.abs(b.x-LOWER_CENTER)>2.7?(b.x<LOWER_CENTER?1:-1):0)
@@ -158,7 +158,7 @@ export class Pinball {
     if(r.countdown>0){
       r.countdown=Math.max(0,r.countdown-STEP)
       if(r.countdown===0){
-        r.save=r.multiProtection;r.entryPending=false;r.totalMultiballs++
+        r.save=Math.max(r.save,r.multiProtection);r.entryPending=false;r.totalMultiballs++
         r.emit('multiball','超新星三球 · 星核与斜坡双大奖',CORE.x,CORE.y)
         this.spareDelay=0
       }
@@ -452,7 +452,7 @@ export class Pinball {
       return
     }
     this.balls=this.balls.filter(b=>b.y>=DRAIN_LINE)
-    if(r.save>0&&!r.tilted){
+    if((r.save>0||r.countdown>0)&&!r.tilted){
       r.emit('save','保球生效')
       if(wasMulti){this.spare=Math.min(3-this.balls.length,this.spare+drained.length);this.spareDelay=.34}
       else {const b=this.ball(PLUNGER.x,PLUNGER.y,0,0,'revive');this.balls.push(b);r.entryPending=true}

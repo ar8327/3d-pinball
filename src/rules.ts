@@ -34,6 +34,7 @@ export class Rules {
   campaignWins=0
   combo=0
   maxCombo=0
+  spinNote=0
   comboWindow=0
   lastRoute:Route|null=null
   overdrive=0
@@ -82,6 +83,7 @@ export class Rules {
   get bumperTier(){return Math.min(4,1+this.multiplier+(this.multiball?1:0))}
   get gravity(){return this.stage===3&&!this.tilted&&!this.over&&!this.wizard}
   get musicTier(){return this.wizard?3:this.multiball||this.armorLeft===0?2:this.combo>=2||this.stage>0?1:0}
+  get missionProgress(){return this.wizard?this.wizardRoutes.size:this.progress}
   get missionInfo(){return this.wizard?{title:'星核决战',total:4}:CAMPAIGNS[this.stage]}
   get objective(){
     if(this.tilted)return 'TILT · 本球挡板停用'
@@ -117,7 +119,7 @@ export class Rules {
     if(this.targetReset)this.targetReset=Math.max(Number.EPSILON,this.targetReset-dt)
     this.tiltMeter=Math.max(0,this.tiltMeter-dt*.26)
     if(this.bumpWindow&&(this.bumpWindow=Math.max(0,this.bumpWindow-dt))===0)this.bumpChain=0
-    if(this.comboWindow&&(this.comboWindow=Math.max(0,this.comboWindow-dt))===0){this.combo=0;this.lastRoute=null}
+    if(this.comboWindow&&(this.comboWindow=Math.max(0,this.comboWindow-dt))===0){this.combo=this.spinNote=0;this.lastRoute=null}
     if(live&&!this.tilted){
       if(this.wizard>0){
         this.wizard=Math.max(0,this.wizard-dt)
@@ -137,6 +139,7 @@ export class Rules {
     if(!this.skill)this.skillLane=(this.skillLane+dir+3)%3
   }
   launch(hyper=false){
+    if(this.tilted||this.over)return
     if(!this.multiball){this.save=LAUNCH_SAVE;this.entryPending=true;this.skill=12}
     if(hyper){this.combo=Math.max(2,this.combo);this.maxCombo=Math.max(this.maxCombo,this.combo);this.comboWindow=8;this.award(3000);this.emit('hyperLaunch','高能发射 · COMBO ×2',5.1,2)}
   }
@@ -163,7 +166,7 @@ export class Rules {
   shield(){this.kickbacks.fill(true);this.postRequested=POST_UP}
   startMultiball(protection=MULTI_SAVE){
     if(this.tilted||this.over)return
-    if(this.multiball){this.save=Math.max(this.save,protection);this.multiRequest=3;return}
+    if(this.multiball){this.multiProtection=Math.max(this.multiProtection,protection);this.save=Math.max(this.save,protection);this.multiRequest=3;return}
     this.multiball=true;this.countdown=1.2;this.multiRequest=3;this.multiProtection=protection;this.jackpot=0
     this.emit('countdown','星核崩解 · 超新星三球倒数',CORE.x,CORE.y)
   }
@@ -254,7 +257,7 @@ export class Rules {
         award(180)
         if(this.lastRoute!=='spinner')this.route('spinner',x,y)
         else this.comboWindow=Math.min(12,this.comboWindow+2)
-        this.emit('spinner',undefined,x,y,undefined,this.combo);break
+        this.emit('spinner',undefined,x,y,undefined,++this.spinNote);break
       case 'ramp':award(2500);this.kickbacks.fill(true);this.chargeRevive(35);this.route(kind,x,y);this.emit('ramp','左翼曲速',x,y);break
       case 'orbit':case 'rightOrbit':award(2600);this.route(kind,x,y);this.emit('orbit',kind==='orbit'?'左环道':'右环道',x,y,index);break
       case 'scoop':award(2000);this.chargeRevive(25);this.route(kind,x,y);this.emit('scoop','跃迁井 · 稳定回球',x,y);break
@@ -276,7 +279,7 @@ export class Rules {
     this.lastBallPoints=this.score-this.ballStart;this.ballStart=this.score;this.ballHits=0
     this.tilt=this.tiltMeter=this.save=this.post=this.postRequested=this.skill=0;this.entryPending=false;this.entryPost=0
     if(this.multiball)this.endMultiball()
-    this.countdown=this.multiRequest=0;this.overdrive=this.combo=this.comboWindow=0;this.lastRoute=null
+    this.countdown=this.multiRequest=0;this.overdrive=this.combo=this.comboWindow=this.spinNote=0;this.lastRoute=null
     this.reviveCharges=1;this.reviveEnergy=this.revivesUsed=0;this.rechargeEarned=false
     this.kickbacks=[true,false];this.shieldMask=this.bumperHits=0
     if(this.extraBalls){this.extraBalls--;this.onExtraBall=true;this.emit('extra','额外球出击');return}

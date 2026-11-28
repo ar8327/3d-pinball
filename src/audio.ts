@@ -35,6 +35,9 @@ export class ArcadeAudio {
     this.voices.clear()
     if(this.ctx)this.next=this.ctx.currentTime+.026
   }
+  reset(){
+    this.stopVoices();this.setGravity(false);this.step=0
+  }
   async suspend(){
     this.setPaused(true);this.blocked=true;this.setGravity(false);this.playing=false;this.stopVoices()
     if(this.ctx?.state==='running')await this.ctx.suspend()

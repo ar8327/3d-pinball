@@ -217,7 +217,18 @@ try {
   await page.evaluate(()=>window.__pinballDebug.advance(3))
   assert((await state()).game.jackpot>0)
 
-  await page.keyboard.press('r')
+  // Both restart entry points must synchronously clear old scheduled audio.
+  for(const method of ['key','button']){
+    const restarted=await page.evaluate(method=>{
+      if(method==='key')window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR'}))
+      else document.querySelector('#start').click()
+      return window.__pinballDebug.snapshot()
+    },method)
+    assert.equal(restarted.audio.voices,0)
+    assert.equal(restarted.audio.steps,0)
+    assert.equal(restarted.audio.gravity,false)
+    assert.equal(restarted.game.balls[0].mode,'ready')
+  }
   await page.evaluate(()=>window.__pinballDebug.holdFrame(true))
   await page.keyboard.down('Space')
   await page.evaluate(()=>window.__pinballDebug.advance(1.15))
@@ -300,7 +311,7 @@ try {
   assert.deepEqual(foreign, [])
   const report={chrome:browser.version(),painted,desktop:{firstScore:playing.game.score,flips:playing.game.flips,
     upperVelocity:upper.game.balls[0],centerDrain:[ballBefore,ballBefore+1],multiballScore:multi.game.score,balls:multi.game.balls.length},
-    v5:{backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
+    v5:{restartAudioReset:true,backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
     mobile:'触屏开局、挡板、发球通过',errors,foreign,shots}
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))

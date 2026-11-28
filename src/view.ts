@@ -688,12 +688,12 @@ export class TableView {
       light.intensity=beam?.strength??0
       if(beam){light.position.copy(beam.flash.at!);light.color.copy(beam.flash.material.emissive)}
     })
-    const mission=rules.missionInfo
+    const mission=rules.missionInfo, done=rules.missionProgress
     this.missionSegments.forEach((item,i)=>{
       const a=(i+.5)*2*Math.PI/mission.total
       item.visible=i<mission.total;item.rotation.y=-a
       item.position.copy(v(HUB.x+Math.sin(a)*1.23,HUB.y+Math.cos(a)*1.23,.034))
-      this.light(item.material,i<rules.progress?0xf0bc45:0x303b46,i<rules.progress?.64:0)
+      this.light(item.material,i<done?0xf0bc45:0x303b46,i<done?.64:0)
     })
     const guidance=rules.guidance
     this.inserts.forEach((m,id)=>{

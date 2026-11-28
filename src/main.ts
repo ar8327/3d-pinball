@@ -125,7 +125,7 @@ function archive(){
 function renderRecords(){el('leaderboard').innerHTML=records.length?records.map(n=>`<li>${format(n)}</li>`).join(''):'<li class="empty">完成一局后记录成绩</li>'}
 renderRecords()
 function restart(){
-  archive();releaseControls();game=new Pinball(best);view.clearBalls()
+  archive();releaseControls();audio.reset();game=new Pinball(best);view.clearBalls()
   saved=false;unlock();game.start();signalUntil=0;syncAudio()
 }
 function cycleCamera(){settings.camera=(settings.camera+1)%CAMERA_LABELS.length;prefs()}
