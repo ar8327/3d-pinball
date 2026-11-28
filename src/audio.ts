@@ -1,0 +1,152 @@
+import type { Event } from './rules'
+
+const note = (m:number)=>440*2**((m-69)/12)
+const TRACKS = [
+  { bpm:108,roots:[45,41,48,43],mode:[0,3,7,10],lead:[12,-1,15,-1,19,-1,17,15,-1,10,12,-1,7,-1,10,-1] },
+  { bpm:121,roots:[42,38,45,40],mode:[0,3,7,12],lead:[12,19,-1,22,-1,19,15,-1,10,-1,12,15,-1,7,10,-1] },
+]
+export const TRACK_NAMES = ['Starship Cadet','Hyperdrive Pulse']
+
+export class ArcadeAudio {
+  private ctx?: AudioContext
+  private music?: GainNode
+  private fx?: GainNode
+  private master?: GainNode
+  private space?: GainNode
+  private noise?: AudioBuffer
+  private next = 0
+  private step = 0
+  private bgm = .47
+  private sfx = .72
+  private mute = false
+  private intense = false
+  private playing = false
+  private track = 0
+
+  async unlock() {
+    if(!this.ctx) {
+      const c=this.ctx=new AudioContext()
+      this.master=c.createGain(); this.master.gain.value=0
+      const limiter=c.createDynamicsCompressor()
+      limiter.threshold.value=-14;limiter.ratio.value=5;limiter.attack.value=.008;limiter.release.value=.18
+      this.master.connect(limiter).connect(c.destination)
+      this.music=c.createGain();this.fx=c.createGain()
+      this.music.connect(this.master);this.fx.connect(this.master)
+      this.space=c.createGain()
+      for(const [delay,pan] of [[.17,-.48],[.29,.48]]) {
+        const d=c.createDelay(.6), lp=c.createBiquadFilter(), stereo=c.createStereoPanner(), send=c.createGain(), feedback=c.createGain()
+        d.delayTime.value=delay;lp.type='lowpass';lp.frequency.value=2100
+        stereo.pan.value=pan;send.gain.value=.23;feedback.gain.value=.24
+        this.space.connect(d).connect(lp).connect(stereo).connect(send).connect(this.master)
+        lp.connect(feedback).connect(d)
+      }
+      this.noise=c.createBuffer(1,c.sampleRate,c.sampleRate)
+      const data=this.noise.getChannelData(0)
+      for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
+      window.setInterval(()=>this.schedule(),32)
+    }
+    if(this.ctx.state!=='running') await this.ctx.resume().catch(()=>{})
+    this.setLevels(this.bgm,this.sfx,this.mute)
+  }
+  setLevels(bgm:number,sfx:number,mute:boolean) {
+    this.bgm=bgm;this.sfx=sfx;this.mute=mute
+    if(!this.ctx)return
+    const t=this.ctx.currentTime
+    this.music!.gain.setTargetAtTime(bgm*.64,t,.044)
+    this.fx!.gain.setTargetAtTime(sfx*.82,t,.034)
+    this.master!.gain.setTargetAtTime(mute?0:.79,t,.055)
+    this.space!.gain.setTargetAtTime(mute?0:.84,t,.055)
+  }
+  status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute } }
+  setMode(track:number,intense:boolean,playing:boolean) {
+    if(this.track!==track) { this.track=track;this.step=0 }
+    this.intense=intense;this.playing=playing
+  }
+  private tone(f:number,g:number,t:number,len:number,vol:number,shape:OscillatorType,cut:number,fx=false,wet=0,pan=0) {
+    const c=this.ctx!,o=c.createOscillator(),amp=c.createGain(),lp=c.createBiquadFilter(),p=c.createStereoPanner()
+    o.type=shape;o.frequency.setValueAtTime(f,t)
+    if(f!==g)o.frequency.exponentialRampToValueAtTime(Math.max(20,g),t+len*.84)
+    lp.type='lowpass';lp.frequency.value=cut;p.pan.value=pan
+    amp.gain.setValueAtTime(.0001,t)
+    amp.gain.exponentialRampToValueAtTime(Math.max(.0002,vol),t+Math.min(.018,len*.16))
+    amp.gain.exponentialRampToValueAtTime(.0001,t+len)
+    o.connect(lp).connect(amp).connect(p).connect(fx?this.fx!:this.music!)
+    if(wet) {
+      const send=c.createGain();send.gain.value=wet*(fx?this.sfx*.82:this.bgm*.64)
+      p.connect(send).connect(this.space!)
+    }
+    o.start(t);o.stop(t+len+.02)
+  }
+  private hiss(t:number,len:number,vol:number,freq:number,fx=false,pan=0) {
+    const c=this.ctx!,n=c.createBufferSource(),bp=c.createBiquadFilter(),amp=c.createGain(),p=c.createStereoPanner()
+    n.buffer=this.noise!;bp.type='bandpass';bp.frequency.value=freq;bp.Q.value=.82;p.pan.value=pan
+    amp.gain.setValueAtTime(vol,t);amp.gain.exponentialRampToValueAtTime(.0001,t+len)
+    n.connect(bp).connect(amp).connect(p).connect(fx?this.fx!:this.music!)
+    n.start(t,Math.random()*.6);n.stop(t+len+.015)
+  }
+  private schedule() {
+    if(this.ctx?.state!=='running')return
+    const t=this.ctx.currentTime
+    if(!this.playing||this.mute||this.bgm===0){this.next=t+.026;return}
+    if(this.next<t-.08)this.next=t+.026
+    const tr=TRACKS[this.track], hot=this.intense
+    const beat=60/(tr.bpm+(hot?24:0)), s=beat/4
+    while(this.next<t+.11) {
+      const n=this.step++, p=n%16, root=tr.roots[Math.floor(n/16)%4], at=this.next, odd=p%2!==0
+      if(p===0||p===8||hot&&p%4===0)this.tone(122,41,at,.225,.29,'sine',1000)
+      if(p===4||p===12){this.hiss(at,.14,.112,1840);this.tone(174,115,at,.095,.064,'triangle',720)}
+      if(!odd||hot||p===7)this.hiss(at,odd?.043:.071,odd?.047:.062,4500,false,p%4===0?-.19:.21)
+      if(!odd&&p!==6&&p!==14||hot&&odd) {
+        const f=note(root-12+(p%8===6?7:0)+(p===10?12:0))
+        this.tone(f,f,at,s*(hot?1.42:1.8),.146,'triangle',hot?870:620)
+        this.tone(f*2,f*2,at,s*1.25,.047,'sawtooth',500)
+      }
+      if(p%2===0||hot) {
+        const octave=p%8>3?24:12, f=note(root+octave+tr.mode[(p+(this.track?1:0))%4])
+        this.tone(f,f,at,s*2.2,hot?.068:.053,'triangle',2200,false,.7,p%4===0?-.36:.36)
+      }
+      if(p===0)for(const off of tr.mode.slice(0,3)){
+        const f=note(root+off+12)
+        this.tone(f,f,at,beat*3.9,.034,'sine',1350,false,.56,off===0?-.29:.22)
+      }
+      const lead=tr.lead[p]
+      if(lead>=0&&(p%2===0||n%32>=16||hot)) {
+        const f=note(root+12+lead)
+        this.tone(f*.997,f,at,s*2.8,.067,'triangle',hot?2900:2100,false,.58,.08)
+      }
+      this.next+=s*(odd?.96:1.04)
+    }
+  }
+  play(e:Event) {
+    if(!this.ctx||this.ctx.state!=='running'||this.mute||!this.sfx)return
+    const t=this.ctx.currentTime+.008, pan=Math.max(-.55,Math.min(.55,(e.x??0)*.11))
+    const tone=(a:number,b:number,len:number,vol:number,shape:OscillatorType='triangle',f=1900,wet=.19,delay=0)=>this.tone(a,b,t+delay,len,vol,shape,f,true,wet,pan)
+    const noise=(len:number,vol:number,f:number,at=0)=>this.hiss(t+at,len,vol,f,true,pan)
+    const chord=(notes:number[],len=.48,pace=.055,vol=.138)=>notes.forEach((m,i)=>tone(note(m),note(m),len,vol,'triangle',2300,.8,i*pace))
+    switch(e.cue) {
+      case 'flip': tone(163,70,.085,.225,'triangle',930,.05);noise(.04,.11,2200);break
+      case 'release': tone(108,52,.055,.119,'sine',1100,.02);noise(.029,.07,1560);break
+      case 'charge': tone(280+190*(e.level??0),190,.051,.10,'triangle',2300,.07);noise(.031,.069,2700);break
+      case 'launch': tone(141,44,.21,.29,'triangle',1350);noise(.14,.114,1100);tone(280,785,.27,.105,'sine',1500,.48);break
+      case 'bumper': {
+        const f=250+Math.min(12,e.level??1)*39
+        tone(111,43,.22,.28,'sine',1100,.08);tone(f,f*1.63,.21,.20,'triangle',2000,.62);noise(.043,.088,2500);break
+      }
+      case 'sling': tone(197,72,.136,.20,'triangle',1500);noise(.10,.124,1430);break
+      case 'spinner': tone(510,348,.056,.12,'triangle',2300,.06);noise(.043,.148,2840);break
+      case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
+      case 'lane': chord([69,76],.28,.033,.105);break
+      case 'clear': chord([60,64,67,72]);break
+      case 'skill': chord([64,67,71,76,79],.47,.06,.154);break
+      case 'ramp': tone(180,808,.62,.19,'triangle',2050,.54);tone(90,303,.58,.13,'sine',900,.3);break
+      case 'worm': tone(525,59,.57,.22,'triangle',1900,.7);noise(.37,.14,900);break
+      case 'save': chord([64,71,76,81],.43,.042,.119);break
+      case 'nudge': tone(77,39,.125,.18,'sine');break
+      case 'tilt': tone(301,99,.36,.26,'triangle',830,.35);tone(290,76,.42,.20,'triangle',840,.39,.22);break
+      case 'drain': tone(325,44,.60,.23,'triangle',1060,.65);tone(110,32,.46,.13,'sine',840,.21);break
+      case 'mission': chord([55,62,67,71,74,79],.58,.069);break
+      case 'multiball': tone(73,43,.64,.29,'sine',1000,.1);chord([53,60,65,69,72,76,81],.66,.085,.17);break
+      case 'jackpot': chord(e.level===2?[60,67,72,76,79,84]:[57,64,69,73,76],.61,.059,.157);break
+    }
+  }
+}
