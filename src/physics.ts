@@ -1,17 +1,17 @@
 import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import type { Hit } from './collision'
-import { Rules } from './rules'
+import { Rules, MULTI_SAVE } from './rules'
 import { ARCS, BATS, BUMPERS, DRAIN_LINE, EXTRA_BALL_FEEDS, GRAVITY_POST, KICKOUT, LANES, LANE_LINE,
   LEFT_ORBIT, LOWER, ORBIT_GATE, OUTLANE_LINE, PLUNGER, POSTS, RADIUS, RAILS, RAMP_END,
   RAMP_ENTRY_HALF, RAMP_MOUTH, SPINNER, TARGET_FACE, TARGETS, WORM, SHOOTER_ARC_START,
-  leftOrbitAt, rampAt, shooterAt, laneForCharge } from './table'
+  DIVERTER_T, FUEL_PASSAGE, KICK_EXIT, LOCK_VAULT, WELL, WORMS, leftOrbitAt, rampAt, shooterAt, laneForCharge } from './table'
 
 export const STEP = 1/600
 const GRAVITY = 11.15, MAX_SPEED = 42
 const FLIP_RATE = 33, RETURN_RATE = 17
 const lerp = (a: number,b: number,t: number) => a+(b-a)*t
-export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm' | 'kickout' | 'leftOrbit'
-export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number }
+export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm' | 'kickout' | 'leftOrbit' | 'lock' | 'eject'
+export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number; source:number; pathSpeed:number; fuelMask:number; well:boolean; hyper:boolean }
 type Contact = Hit & { type: 'rail' | 'arc' | 'bumper' | 'bat' | 'target' | 'post' | 'rubber'; i: number }
 type Side = 0 | 1
 type BatIndex = 0 | 1 | 2
@@ -48,7 +48,7 @@ export class Pinball {
   constructor(best = 0) { this.rules = new Rules(best); this.serve() }
 
   private ball(x: number,y: number,vx: number,vy: number,mode: Mode = 'play'): Ball {
-    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0 }
+    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0,source:0,pathSpeed:0,fuelMask:0,well:false,hyper:false }
   }
   private serve() {
     this.balls.push(this.ball(PLUNGER.x,PLUNGER.y,0,0,'ready'))
@@ -75,9 +75,9 @@ export class Pinball {
       const b = this.balls.find(b=>b.mode === 'ready')
       if (!b || this.paused) { this.charge = 0; return }
       const power = this.charge
-      b.mode = 'shooter'; b.vy = 23 + 17*power; b.lane = laneForCharge(power)
+      b.mode = 'shooter'; b.vy = Math.min(42,16 + 27*power); b.lane = laneForCharge(power); b.hyper=power>=.98
       this.charge = 0; this.launches++
-      this.rules.launch()
+      this.rules.launch(b.hyper)
       this.rules.emit('launch',undefined,b.x,b.y,undefined,power)
     }
   }
@@ -93,7 +93,10 @@ export class Pinball {
   }
   step() {
     this.time += STEP
+    if(this.rules.over)return
     this.rules.tick(STEP,this.balls.some(b=>b.mode!=='ready'))
+    this.safeMechanisms()
+    this.releaseSequence()
     if (this.charging) {
       this.charge = Math.min(1,this.charge+STEP/1.14)
       const detent = Math.floor(this.charge*7)
@@ -115,31 +118,80 @@ export class Pinball {
     for (const b of this.balls) this.move(b)
     this.pairs(previous)
     this.manageDrains()
-    if (this.rules.serveExtras) {
-      this.rules.serveExtras = false; this.spare = Math.max(0,3-this.balls.length); this.spareDelay = .16
+  }
+  get pendingSpawns() { return this.spare }
+  get ballBudget() { return this.balls.length+this.spare }
+  private safeMechanisms() {
+    const occupied=(x:number,y:number,r:number)=>this.balls.some(b=>b.z<.8&&Math.hypot(b.x-x,b.y-y)<r+RADIUS+.18)
+    if(this.rules.postRequested&&!occupied(GRAVITY_POST.x,GRAVITY_POST.y,GRAVITY_POST.r)){
+      this.rules.post=this.rules.postRequested;this.rules.postRequested=0
     }
-    if (this.spare > 0 && (this.spareDelay -= STEP) <= 0) {
-      const preferred = this.spare === 2 ? 0 : 1
-      const p = [EXTRA_BALL_FEEDS[preferred],EXTRA_BALL_FEEDS[1-preferred],EXTRA_BALL_FEEDS[2]]
-        .find(p=>this.balls.every(b=>b.z>RADIUS*2 || Math.hypot(p.x-b.x,p.y-b.y)>RADIUS*2+.16))
-      if(p) {
-        this.balls.push(this.ball(p.x,p.y,p.vx,p.vy)); this.spare--; this.spareDelay = .36
-      } else this.spareDelay = .065
+    if(this.rules.targetReset>0&&this.rules.targetReset<=STEP){
+      const clear=TARGETS.slice(0,4).every(p=>!this.balls.some(b=>{
+        if(b.z>.8)return false
+        const q=closest(b.x,b.y,p.x-TARGET_FACE.half,p.y-TARGET_FACE.rise,p.x+TARGET_FACE.half,p.y+TARGET_FACE.rise)
+        return Math.hypot(b.x-q.x,b.y-q.y)<TARGET_FACE.r+RADIUS+.18
+      }))
+      if(clear){this.rules.targets.fill(false,0,4);this.rules.targetReset=0}
+    }
+  }
+  private capture(b:Ball) {
+    if(!this.rules.lockBall())return false
+    b.mode='lock';b.t=0;b.vx=b.vy=0
+    if(this.rules.multiball){this.spare=2;this.spareDelay=1.2}
+    return true
+  }
+  private releaseSequence() {
+    const r=this.rules
+    if(r.countdown>0){
+      r.countdown=Math.max(0,r.countdown-STEP)
+      if(r.countdown===0){
+        const b=this.balls.find(b=>b.mode==='lock')!
+        const p=EXTRA_BALL_FEEDS[0]
+        Object.assign(b,{...p,z:0,mode:'play',cooldown:.7})
+        r.save=MULTI_SAVE;r.lock=0
+        r.emit('multiball','超空间多球启动！3 球出击',p.x,p.y)
+        this.spareDelay=.36
+      }
+      return
+    }
+    if(this.spare>0&&(this.spareDelay-=STEP)<=0){
+      // Fixed, visible outlets. Wait for clearance instead of inventing a new location.
+      const p=EXTRA_BALL_FEEDS[this.spare===2?1:0]
+      if(this.balls.every(b=>b.z>RADIUS*2||Math.hypot(p.x-b.x,p.y-b.y)>RADIUS*2+.18)){
+        const b=this.ball(p.x,p.y,p.vx,p.vy);b.cooldown=.8
+        if(p===EXTRA_BALL_FEEDS[1]){b.mode='eject';b.duration=.79}
+        this.balls.push(b);this.spare--;this.spareDelay=.36
+        r.emit('kickFire',undefined,p.x,p.y)
+      }
     }
   }
   private move(b: Ball) {
     b.cooldown = Math.max(0,b.cooldown-STEP)
     if (b.mode === 'ready') return
+    if(b.mode==='lock'){
+      b.t+=STEP;b.z=-Math.min(.5,b.t*2)
+      if(!this.rules.multiball&&b.t>=.3)Object.assign(b,this.ball(PLUNGER.x,PLUNGER.y,0,0,'ready'))
+      return
+    }
     if (b.mode === 'shooter') {
-      b.y += b.vy*STEP
-      if (b.y >= SHOOTER_ARC_START) { b.y=SHOOTER_ARC_START; b.mode = 'orbit'; b.t = 0; b.duration = .38+.105*(2-b.lane) }
+      b.vy-=GRAVITY*STEP;b.y+=b.vy*STEP
+      if(b.y<=PLUNGER.y&&b.vy<0){b.y=PLUNGER.y;b.vy=0;b.mode='ready';this.rules.skill=this.rules.save=0}
+      if(b.y>=SHOOTER_ARC_START){b.y=SHOOTER_ARC_START;b.mode='orbit';b.t=0;b.pathSpeed=b.vy}
       return
     }
     if (b.mode === 'orbit') {
-      const t = b.t = Math.min(1,b.t+STEP/b.duration)
-      const p=shooterAt(t,b.lane)
-      b.x=p.x; b.y=p.y
-      if (t === 1) { b.mode = 'play'; b.vx = 0; b.vy = -6.9 }
+      // Constrained rolling: advance by arc length, preserving kinetic + potential energy.
+      const p=shooterAt(b.t,b.lane), q=shooterAt(Math.min(1,b.t+.0001),b.lane)
+      const length=Math.hypot(q.x-p.x,q.y-p.y)||.0001
+      b.pathSpeed-=GRAVITY*(q.y-p.y)/length*STEP
+      const t=b.t=Math.max(0,Math.min(1,b.t+STEP*b.pathSpeed/(length/.0001)))
+      const next=shooterAt(t,b.lane)
+      b.vx=(next.x-b.x)/STEP;b.vy=(next.y-b.y)/STEP;b.x=next.x;b.y=next.y
+      // Gravity acts on the tangent, including the crest. The one-way return gate is solid in play mode.
+      if(b.pathSpeed<=0&&t>.05){b.mode='play';b.vx=0;b.vy=-.2;return}
+      if(t===0&&b.pathSpeed<0){b.mode='shooter';b.vy=b.pathSpeed;return}
+      if(t===1){b.mode='play';b.vx=0;b.vy=-Math.max(6.9,b.pathSpeed)}
       return
     }
     if (b.mode === 'leftOrbit') {
@@ -155,10 +207,18 @@ export class Pinball {
       const t=b.t+=STEP
       b.x=lerp(b.x,KICKOUT.x,.087);b.y=lerp(b.y,KICKOUT.y,.087);b.z=-Math.min(.21,t*1.8)
       if(t>=.48) {
-        b.x=KICKOUT.x+.045;b.y=KICKOUT.y-.19;b.z=0
-        b.mode='play';b.vx=1.6;b.vy=-24;b.cooldown=.43
+        b.x=KICKOUT.x-.21;b.y=KICKOUT.y-.22;b.z=0
+        const flight=.79
+        b.mode='eject';b.t=0;b.duration=flight;b.vx=(KICK_EXIT.x-b.x)/flight;b.vy=(KICK_EXIT.y-b.y+.5*GRAVITY*flight*flight)/flight;b.cooldown=.8
         this.rules.emit('kickFire',undefined,b.x,b.y)
       }
+      return
+    }
+    if(b.mode==='eject'){
+      b.t=Math.min(b.duration,b.t+STEP)
+      b.x+=b.vx*STEP;b.y+=b.vy*STEP;b.vy-=GRAVITY*STEP
+      const t=b.t/b.duration;b.z=4*1.25*t*(1-t)
+      if(t===1){b.z=0;b.mode='play'}
       return
     }
     if (b.mode === 'ramp') {
@@ -167,22 +227,42 @@ export class Pinball {
       if(beforeY<SPINNER.y && p.y>=SPINNER.y && b.t<.25) this.spinRate=Math.max(this.spinRate,Math.min(92,14+b.vy*2.9))
       const feed=Math.min(1,b.t/.075)
       b.x = p.x+b.rampEntry*(1-feed)*(1-feed); b.y = p.y; b.z = p.z
+      if(b.t>=DIVERTER_T&&this.rules.lockLit){
+        const k=Math.min(1,(b.t-DIVERTER_T)/.13), gate=rampAt(DIVERTER_T)
+        b.x=lerp(gate.x,LOCK_VAULT.x,k);b.y=lerp(gate.y,LOCK_VAULT.y,k);b.z=lerp(gate.z,0,k)
+        if(k===1)this.capture(b)
+        return
+      }
       if (b.t === 1) {
         b.mode = 'play'; b.z = 0; b.x = RAMP_END.x; b.y = RAMP_END.y; b.vx = 5.8; b.vy = -6.9; b.cooldown = .5
       }
       return
     }
     if (b.mode === 'worm') {
-      const t = b.t += STEP
-      b.x = lerp(b.x,WORM.x,.055); b.y = lerp(b.y,WORM.y,.055); b.z = -Math.min(.49,t*1.9)
-      if (t > .63) {
-        b.mode = 'play'; b.x = WORM.x + .44; b.y = WORM.y-.42; b.z = 0; b.vx = 8.7; b.vy = 7.1; b.cooldown = .68
-        this.rules.emit('launch',undefined,b.x,b.y)
+      const t=b.t+=STEP, source=WORMS[b.source]
+      b.x=lerp(b.x,source.x,.055);b.y=lerp(b.y,source.y,.055);b.z=-Math.min(.49,t*1.9)
+      if(t>=.45){
+        const dest=WORMS[(b.source+1)%WORMS.length]
+        // Outlets point into open playfield, never into the roof or a lane divider.
+        const velocities=[{vx:8.7,vy:7.1},{vx:-10,vy:-6},{vx:0,vy:-9}]
+        const speed=velocities[(b.source+1)%WORMS.length]
+        Object.assign(b,{mode:'play',x:dest.x,y:dest.y,z:0,...speed,cooldown:.8})
+        this.rules.emit('teleport',undefined,b.x,b.y)
       }
       return
     }
 
     const beforeX = b.x, beforeY = b.y
+    if(this.rules.gravity>0&&!this.rules.tilted){
+      const dx=b.x-WELL.x,dy=b.y-WELL.y,d=Math.hypot(dx,dy)
+      if(d<WELL.r){
+        const nx=d>.01?dx/d:0,ny=d>.01?dy/d:1,falloff=1-d/WELL.r
+        // Tangential spin plus positive radial acceleration: no attractive equilibrium.
+        b.vx+=(nx*32-ny*10)*falloff*STEP
+        b.vy+=(ny*32+nx*10)*falloff*STEP
+        b.well=true
+      }else if(b.well){this.rules.hit('gravity',b.x,b.y);b.well=false}
+    }else b.well=false
     b.vy -= GRAVITY*STEP
     b.vx *= 1-STEP*.095; b.vy *= 1-STEP*.075
     this.cap(b)
@@ -268,7 +348,7 @@ export class Pinball {
     const speed = (b.vx-surfaceX)*h.nx+(b.vy-surfaceY)*h.ny
     if (speed >= -.005) return
     if (h.type === 'bumper') {
-      if (!this.rules.tilted) boost = 14.0+1.32*Math.min(4,this.rules.bumpChain)
+      if (!this.rules.tilted) boost = 14.0+1.5*(this.rules.bumperTier-1)+1.32*Math.min(4,this.rules.bumpChain)
       bounce = .87
       if (speed < -1.1 && b.cooldown < .12) { this.rules.hit('bumper',b.x,b.y,h.i); b.cooldown = .16 }
     } else if (h.type === 'post') {
@@ -307,8 +387,20 @@ export class Pinball {
     if(b.cooldown<=0 && !this.rules.tilted && !this.balls.some(q=>q.mode==='kickout') && sweepCircle(x,y,dx,dy,KICKOUT.x,KICKOUT.y,KICKOUT.r)){
       b.mode='kickout';b.t=0;this.rules.hit('kick',KICKOUT.x,KICKOUT.y);return
     }
-    if (b.cooldown <= 0 && !this.rules.tilted && !this.balls.some(q=>q.mode==='worm') && sweepCircle(x,y,dx,dy,WORM.x,WORM.y,WORM.r)) {
-      b.mode = 'worm'; b.t = 0; this.rules.hit('worm',WORM.x,WORM.y); return
+    if(b.cooldown<=0&&!this.rules.tilted){
+      const source=WORMS.findIndex(p=>sweepCircle(x,y,dx,dy,p.x,p.y,p.r))
+      if(source>=0){
+        if(this.capture(b))return
+        b.mode='worm';b.source=source;b.t=0;this.rules.hit('worm',b.x,b.y);return
+      }
+    }
+    if(Math.abs(b.x-FUEL_PASSAGE[0].x)>.8)b.fuelMask=0
+    for(const [i,p] of FUEL_PASSAGE.entries()){
+      if(!(b.fuelMask&(1<<i))&&sweepCircle(x,y,dx,dy,p.x,p.y,.29)){
+        b.fuelMask|=1<<i;this.rules.fuelTrail=1.2
+        this.rules.emit('fuel',undefined,p.x,p.y,undefined,i)
+        if(b.fuelMask===63)this.rules.hit('passage',p.x,p.y)
+      }
     }
     if (b.cooldown <= 0 && y > LANE_LINE && b.y <= LANE_LINE) {
       const i = LANES.findIndex(l=>Math.abs(b.x-l)<.58)
@@ -347,20 +439,21 @@ export class Pinball {
   }
   private manageDrains() {
     const wasMultiball = this.rules.multiball
+    if(wasMultiball&&this.rules.countdown===0&&this.balls.length===1&&!this.spare)this.rules.multiball=false
     const drained = this.balls.filter(b=>b.y < DRAIN_LINE)
     if (!drained.length) return
     this.balls = this.balls.filter(b=>b.y >= DRAIN_LINE)
     if (this.rules.save > 0 && !this.rules.tilted) {
       this.rules.emit('save','保球生效')
-      if (this.balls.length || this.spare || wasMultiball) {
-        this.spare += drained.length; this.spareDelay = .34
+      if (wasMultiball) {
+        this.spare = Math.min(3-this.balls.length,this.spare+drained.length); this.spareDelay = .34
       } else {
         this.rules.save = 0; this.rules.skill = 0; this.serve()
       }
       return
     }
-    if (this.balls.length <= 1 && !this.spare && !this.rules.serveExtras) this.rules.multiball = false
-    if (!this.balls.length && !this.spare && !this.rules.serveExtras) {
+    if (this.balls.length <= 1 && !this.spare) this.rules.multiball = false
+    if (!this.balls.length && !this.spare) {
       this.rules.settle()
       if (!this.rules.over) this.serve()
     }

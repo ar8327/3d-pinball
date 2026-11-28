@@ -26,22 +26,30 @@ export const TARGET_BANKS = [
   { kind:'shield', color:0xe14945, targets:bank([-2.45,-1.63,-.81,.01],10.18,.19) },
   { kind:'fuel', color:0x3b9edf, targets:bank([2.06,2.86,3.66],17.19,-.14) },
   { kind:'boost', color:0xf1b747, targets:bank([.43,1.17,1.91],9.10,-.13) },
+  { kind:'mission', color:0x9c82ef, targets:[{x:-3.70,y:8.84}] },
 ] as const
 export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot})))
 export const TARGET_FACE = {half:.23,rise:.037,r:.066}
 export const WORM = { x:-4.29, y:11.95, r:.46 }
+export const WORMS = [WORM, {x:3.82,y:15.37,r:.40}, {x:2.65,y:18.55,r:.35}] as const
+export const WORM_COLORS = [0x40dbe9,0xb28aff,0xffc656]
 export const KICKOUT = { x:1.00, y:12.29, r:.44 }
+export const KICK_EXIT = {x:-2.95,y:4.1}
+export const WELL = {x:-.69,y:6.52,r:1.65}
+export const FUEL_PASSAGE = Array.from({length:6},(_,i)=>({x:-3.95,y:14.55+i*.37}))
+export const LOCK_VAULT = {x:-4.15,y:15.64}
+export const DIVERTER_T = .55
 export const LEFT_ORBIT = { x:-5.11, y:8.15, half:.31, width:1.00, gateY:14.62 }
 export const HUB = { x:-.69, y:6.52 }
 export const INSERTS = {
-  attack:{x:-.51,y:11.45,az:0},
+  attack:{x:-1.8,y:11.35,az:0},
   warp:{x:2.76,y:7.08,az:0},
-  orbit:{x:-5.27,y:7.69,az:0},
+  orbit:{x:-3.9,y:7.7,az:-.6},
   worm:{x:-3.93,y:10.92,az:-.25},
   shield:{x:-1.85,y:9.61,az:0},
   fuel:{x:2.65,y:16.37,az:.47},
   boost:{x:1.04,y:8.20,az:0},
-  kick:{x:KICKOUT.x,y:KICKOUT.y-.88,az:0},
+  kick:{x:.5,y:11.93,az:0},
 } as const
 export type Insert = keyof typeof INSERTS
 
@@ -55,11 +63,10 @@ export function leftOrbitAt(t:number) {
   }
 }
 export const EXTRA_BALL_FEEDS = [
-  { x: -4.15, y: 15.64, vx: 4.6, vy: -10.1 },
-  { x: 3.23, y: 14.48, vx: -3.2, vy: -10.8 },
-  { x: 1.67, y: 18.12, vx: 2.2, vy: -8.1 },
+  { x: LOCK_VAULT.x, y: LOCK_VAULT.y, vx: 4.6, vy: -10.1 },
+  { x: KICKOUT.x-.21, y: KICKOUT.y-.22, vx: -4.73, vy: -5.7 },
 ] as const
-export const SPINNER = { x: 2.98, y: 10.05 }
+export const SPINNER = { x: 1.47, y: 10.05 }
 export const RAMP_MOUTH = { x: 2.80, y: 7.94 }
 export const RAMP_END = { x: -4.03, y: 3.91 }
 export const RAMP_ENTRY_HALF = .81
@@ -70,7 +77,7 @@ export const POSTS = [
   {x:-3.28,y:11.47,r:.16},
 ]
 export const RAMP_POINTS = [
-  [RAMP_MOUTH.x, RAMP_MOUTH.y, 0], [3.00, 10.55, .69], [3.24, 12.56, 1.43], [3.08, 13.57, 1.81],
+  [RAMP_MOUTH.x, RAMP_MOUTH.y, 0], [1.40, 10.25, .69], [1.40, 12.56, 1.43], [2.08, 13.57, 1.81],
   [2.38, 13.70, 1.93], [.67, 13.88, 2.01], [-1.23, 13.91, 2.00], [-3.12, 13.80, 1.98],
   [-4.69, 13.33, 1.96], [-4.92, 11.58, 1.82], [-4.72, 8.36, 1.47], [-4.42, 6.29, 1.06],
   [RAMP_END.x, RAMP_END.y, 0],
@@ -146,11 +153,13 @@ export const ARCS = [
   { x: -3.83, y: 17.86, r: 1.87, min: Math.PI / 2, max: Math.PI },
   { x: 3.83, y: 17.86, r: 1.87, min: 0, max: Math.PI / 2 },
 ]
-export const RANKS = ['见习生', '少尉', '中尉', '上尉', '舰长', '舰队司令']
+export const RANKS = ['见习生', '少尉', '中尉', '上尉', '少校', '中校', '上校', '舰长', '舰队司令']
 export const MULTIPLIERS = [1, 2, 3, 5, 8, 10]
 export const MISSIONS = [
-  { title: '陨石清扫', code: 'ASTEROID SWEEP', hint: '打黄色箭头指向的攻击缓冲器', event: 'bumper', total: 6, award: 9000 },
-  { title: '曲速充能', code: 'WARP CHARGE', hint: '打黄色箭头指向的曲速斜坡或左环道', event: 'warp', total: 3, award: 15000 },
-  { title: '护盾超载', code: 'SHIELD OVERLOAD', hint: '扫清黄色箭头前的四个护盾落靶', event: 'drop', total: 4, award: 24000 },
-  { title: '黑洞决战', code: 'BLACK HOLE', hint: '先入虫洞开多球，再打曲速斜坡赢取大奖', event: 'hyperspace', total: 3, award: 40000 },
+  { title:'目标训练', code:'TARGET PRACTICE', hint:'打黄色箭头指向的缓冲器', event:'bumper', total:6, award:9000 },
+  { title:'燃料急运', code:'FUEL EXPRESS', hint:'穿过左上燃料通道或命中燃料立靶', event:'fuel', total:3, award:15000 },
+  { title:'虫洞跃迁', code:'QUANTUM LINK', hint:'在三色虫洞之间完成三次传送', event:'worm', total:3, award:22000 },
+  { title:'小行星风暴', code:'METEOR STORM', hint:'连续击中缓冲器，第三连击起计任务', event:'storm', total:6, award:28000 },
+  { title:'引力井实验', code:'GRAVITY LAB', hint:'升超空间至 Lv.3，再让引力井甩出两球', event:'gravity', total:2, award:35000 },
+  { title:'黑洞终极决战', code:'BLACK HOLE', hint:'锁定两球开三球，再打曲速斜坡赢 Jackpot', event:'hyperspace', total:3, award:50000 },
 ] as const

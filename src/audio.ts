@@ -13,6 +13,8 @@ export class ArcadeAudio {
   private master?: GainNode
   private space?: GainNode
   private noise?: AudioBuffer
+  private wellHum?: GainNode
+  private wellPan?: StereoPannerNode
   private next = 0
   private step = 0
   private bgm = .47
@@ -33,6 +35,12 @@ export class ArcadeAudio {
       this.musicColor=c.createBiquadFilter();this.musicColor.type='lowpass'
       this.musicColor.frequency.value=2600;this.musicColor.Q.value=.71
       this.music.connect(this.musicColor).connect(this.master);this.fx.connect(this.master)
+      this.wellHum=c.createGain();this.wellHum.gain.value=0;this.wellPan=c.createStereoPanner()
+      this.wellHum.connect(this.wellPan).connect(this.fx)
+      for(const frequency of [110,165]){
+        const oscillator=c.createOscillator();oscillator.type='sine';oscillator.frequency.value=frequency
+        oscillator.connect(this.wellHum);oscillator.start()
+      }
       this.space=c.createGain()
       for(const [delay,pan] of [[.17,-.48],[.29,.48]]) {
         const d=c.createDelay(.6), lp=c.createBiquadFilter(), stereo=c.createStereoPanner(), send=c.createGain(), feedback=c.createGain()
@@ -57,6 +65,12 @@ export class ArcadeAudio {
     this.fx!.gain.setTargetAtTime(sfx*.82,t,.034)
     this.master!.gain.setTargetAtTime(mute?0:.79,t,.055)
     this.space!.gain.setTargetAtTime(mute?0:.84,t,.055)
+  }
+  setGravity(active:boolean) {
+    if(!this.ctx||!this.wellHum||!this.wellPan)return
+    const t=this.ctx.currentTime
+    this.wellHum.gain.setTargetAtTime(active?.035:0,t,.12)
+    this.wellPan.pan.setTargetAtTime(Math.sin(t*2.4)*.6,t,.04)
   }
   status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute } }
   setMode(track:number,intense:boolean,playing:boolean) {
@@ -159,10 +173,19 @@ export class ArcadeAudio {
       case 'spinner': tone(510,348,.056,.12,'triangle',2300,.06);noise(.043,.148,2840);break
       case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
       case 'rubber': tone(212,112,.066,.115,'triangle',1220,.04);noise(.022,.056,1950);break
-      case 'fuel': chord([64,69,76],.25,.034,.106);break
+      case 'fuel': chord(e.level===undefined?[60,62,64,67,69,72]:[60+[0,2,4,7,9,12][e.level]],.24,.07,.1);break
+      case 'lowFuel':tone(180,180,.12,.15);tone(180,180,.12,.15,'triangle',1800,.2,.24);break
+      case 'hyperLaunch':noise(.38,.17,3200);tone(65,760,.65,.19,'sawtooth',2200,.5);chord([60,67,72,79],.32,.04,.12);break
+      case 'teleport':tone(110,1760,.29,.16,'sine',2700,.7);noise(.13,.1,3400);break
+      case 'gravity':tone(110,440,.8,.09,'sine',1200,.6);break
+      case 'lock':chord([48,55,60],.4,.09,.12);break
+      case 'countdown':
+        for(let i=0;i<3;i++)tone(440+i*220,440+i*220,.18,.15,'square',1700,.2,i*.4)
+        break
+      case 'extra':chord([60,64,67,72,76,79,84],.6,.08,.13);break
       case 'boost': chord([69,72,79],.20,.036,.120);break
       case 'orbit': tone(208,1000,.49,.16,'sine',2440,.49);break
-      case 'kickCharge': tone(146,740,.46,.14,'triangle',1710,.42);tone(77,382,.41,.12,'sine',930,.2);break
+      case 'kickCharge': tone(146,740,.46,.14,'triangle',1710,.42);chord([48,55,60,64,67].slice(0,e.level??1),.38,.045,.09);break
       case 'kickFire': tone(480,92,.24,.26,'triangle',2450,.34);noise(.118,.105,1650);break
       case 'lane': chord([69,76],.28,.033,.105);break
       case 'clear': chord([60,64,67,72]);break

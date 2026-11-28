@@ -51,14 +51,26 @@ try {
   }
   const screen = async filename => {
     const path = resolve(dest, filename)
-    const image=await page.screenshot({ path, fullPage: false, timeout: 50000 })
+    let clip
+    if(filename==='05-gravity-wormhole.png'){
+      const cdp=await context.newCDPSession(page)
+      await cdp.send('Emulation.setDeviceMetricsOverride',{width:1360,height:914,deviceScaleFactor:2,mobile:false})
+      const frame=(await state()).renderFrames
+      await wait(before=>window.__pinballDebug.snapshot().renderFrames-before>=3,frame)
+      const box=await page.locator('#table-view canvas').boundingBox()
+      clip={x:Math.round(box.width*.17),y:64,width:Math.round(box.width*.68),height:604}
+    }
+    const image=await page.screenshot({ path, fullPage: false, clip, timeout: 50000 })
     shots.push(path)
     console.log('截图:', path)
     return image
   }
   await page.goto(origin + '/?verify', { waitUntil: 'networkidle' })
   await wait(() => window.__pinballDebug?.snapshot().webgl && document.querySelector('#table-view canvas')?.width > 500)
-  await page.waitForTimeout(270)
+  const idleBefore=await state()
+  await wait(before=>window.__pinballDebug.snapshot().renderFrames-before>=5,idleBefore.renderFrames)
+  const idleAfter=await state()
+  assert.equal(idleAfter.renderFrames-idleBefore.renderFrames,idleAfter.animationFrames-idleBefore.animationFrames,'待机逐 rAF 渲染，不再节流至 80ms')
   const initial = await state()
   assert.equal(initial.camera, 0)
   assert(initial.perspective && initial.pixelRatio <= 1.75 && initial.shadowSize===1024)
@@ -119,9 +131,11 @@ try {
   })
   await page.keyboard.press('d')
   await wait(() => window.__pinballDebug.snapshot().game.skillLane===1)
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(true))
   await page.keyboard.down('Space')
-  await wait(() => window.__pinballDebug.snapshot().game.charge>.38)
+  await page.evaluate(()=>window.__pinballDebug.advance(.52))
   await page.keyboard.up('Space')
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(false))
   await wait(() => window.__pinballDebug.snapshot().game.launches===1 && window.__pinballDebug.snapshot().game.score>=8150)
   await page.keyboard.down('z')
   await page.keyboard.down('d')
@@ -191,18 +205,50 @@ try {
   await page.evaluate(()=>{window.__pinballDebug.centerDrain();window.__pinballDebug.holdFrame(false)})
   await wait(()=>window.__pinballDebug.snapshot().game.balls[0].mode==='ready')
   assert.equal((await state()).game.ball,ballBefore+1)
-  await page.evaluate(()=>window.__pinballDebug.multiball())
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.holdFrame(true);a.lockShot();a.advance(.035)})
+  let locked=await state()
+  assert.equal(locked.game.lock,1);assert.equal(locked.game.balls.length+locked.game.pending,1)
+  await page.evaluate(()=>window.__pinballDebug.advance(.33))
+  assert.equal((await state()).game.balls[0].mode,'ready')
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.lockShot();a.advance(.035)})
+  locked=await state()
+  assert.equal(locked.game.lock,2);assert(locked.game.countdown>1.1)
+  assert.equal(locked.game.balls.length+locked.game.pending,3)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(1.95);a.rampShot();a.advance(.8)})
   await wait(()=>{
-    const s=window.__pinballDebug.snapshot(), g=s.game
-    if(g.multiball&&g.balls.length===3&&g.jackpot>0&&g.balls.some(b=>b.z>.45)&&s.audio.intense){
-      window.__pinballDebug.holdFrame(true)
-      return g.lamps.warp==='gold'
-    }
-    return false
+    const g=window.__pinballDebug.snapshot().game
+    return g.multiball&&g.balls.length===3&&g.jackpot>0&&g.balls.some(b=>b.z>.45)&&document.querySelector('#lock-status').textContent.includes('三球')
   })
   const multi=await state()
   assert.match(await page.locator('#lock-status').textContent(), /三球/)
   await screen('04-multiball.png')
+  // Fresh single-ball table: use actual keyboard charging and real capture sensors.
+  await page.keyboard.press('r')
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(false))
+  await page.keyboard.down('Space')
+  await wait(()=>window.__pinballDebug.snapshot().game.charge>=.99)
+  await page.keyboard.up('Space')
+  await wait(()=>window.__pinballDebug.snapshot().game.launches===1)
+  const hyperLaunch=await state()
+  assert(hyperLaunch.game.score>=3000)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.holdFrame(true);a.fuelShot();a.advance(.3)})
+  const fuel=await state();assert(fuel.game.fuel>.99)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.wormShot();a.advance(.035)})
+  assert.equal((await state()).game.balls[0].mode,'worm')
+  await page.evaluate(()=>window.__pinballDebug.advance(.45))
+  const worm=await state()
+  assert(worm.game.teleports>=2&&worm.game.balls.length===1&&worm.game.balls[0].x>3)
+  for(let i=0;i<3;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.hyperShot();a.advance(.56)})
+  const gravity=await state();assert(gravity.game.gravity>11&&gravity.game.hyper===3)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.gravityShot();a.advance(.18)})
+  const well=await state()
+  assert(Math.hypot(well.game.balls[0].vx,well.game.balls[0].vy)>1)
+  await page.locator('#settings-toggle').click()
+  await page.locator('#quality').selectOption('2')
+  await page.locator('#bloom').uncheck()
+  await page.getByRole('button',{name:'关闭设置'}).click()
+  await wait(()=>window.__pinballDebug.snapshot().quality===2)
+  await screen('05-gravity-wormhole.png')
   await page.evaluate(()=>{window.__pinballDebug.holdFrame(false);window.__pinballDebug.endGame()})
   await wait(()=>window.__pinballDebug.snapshot().game.over&&!document.querySelector('#table-message').hidden)
   assert(Number(await page.evaluate(()=>JSON.parse(localStorage.getItem('cadet:best'))))>=multi.game.score)
@@ -242,7 +288,7 @@ try {
   assert.equal(await phone.evaluate(()=>typeof window.__pinballDebug), 'undefined')
   assert.deepEqual(errors, [])
   assert.deepEqual(foreign, [])
-  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
+  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, v3:{idleFrames:idleAfter.renderFrames-idleBefore.renderFrames,hyperLaunchScore:hyperLaunch.game.score,fuel:fuel.game.fuel,wormExit:worm.game.balls[0],gravitySeconds:gravity.game.gravity,gravityVelocity:well.game.balls[0],lockWarning:locked.game.countdown}, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))
 } finally {

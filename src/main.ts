@@ -2,7 +2,7 @@ import './style.css'
 import { ArcadeAudio } from './audio'
 import { TRACK_NAMES } from './music'
 import { Pinball, batPose } from './physics'
-import { DRAIN_LINE, LOWER_CENTER, RANKS, RAMP_MOUTH, UPPER_BAT } from './table'
+import { DRAIN_LINE, LOWER_CENTER, RANKS, RAMP_MOUTH, UPPER_BAT, WORM, FUEL_PASSAGE, KICKOUT, WELL } from './table'
 import { CAMERA_LABELS, QUALITY, TableView } from './view'
 
 const format = (n:number)=>n.toLocaleString('en-US')
@@ -36,12 +36,14 @@ app.innerHTML=`
       <dl class="stats"><div><dt>球</dt><dd id="ball-counter">1 / 3</dd></div><div><dt>倍率</dt><dd id="factor">×1</dd></div><div><dt>军衔</dt><dd id="rank">见习生</dd></div></dl>
     </section>
     <section class="assignment" aria-label="任务与状态">
-      <h2 id="mission-name">陨石清扫</h2>
-      <p id="mission-hint">任务 1/4：打黄色箭头指向的攻击缓冲器（0/6）。</p>
+      <h2 id="mission-name">目标训练</h2>
+      <p id="mission-hint">任务 1/6：打黄色箭头指向的攻击缓冲器（0/6）。</p>
       <dl class="status">
         <div><dt>燃料</dt><dd class="fuel-cells" id="fuel" aria-label="燃料 5 / 5">${'<i></i>'.repeat(5)}</dd></div>
         <div><dt>保球 / 护盾</dt><dd id="shield">未激活</dd></div>
         <div><dt>锁球</dt><dd id="lock-status">未就绪</dd></div>
+        <div><dt>额外球 / 缓冲器</dt><dd id="upgrades">0 / Lv.1</dd></div>
+        <div><dt>超空间 / 引力井</dt><dd id="hyper-status">Lv.0 / —</dd></div>
       </dl>
       <p id="signal-text" role="status">按 Space 或任一挡板开始</p>
     </section>
@@ -218,12 +220,14 @@ function display(now:number){
   set('ball-counter',r.ball+' / 3');set('factor','×'+r.scoringFactor);set('rank',RANKS[r.rank])
   set('shield',r.tilted?'已停用':r.postActive?'防漏柱 '+Math.ceil(r.post)+'s':r.save>0?Math.ceil(r.save)+'s':r.kickbacks.some(Boolean)?['左','右'].filter((_,i)=>r.kickbacks[i]).join(' / ')+'外道':'未激活')
   el('shield').classList.toggle('on',!r.tilted&&(r.postActive||r.save>0||r.kickbacks.some(Boolean)))
-  set('lock-status',r.multiball?'三球激战':r.lockLit?'已就绪':'未就绪')
+  set('lock-status',r.countdown>0?'3 球出击 · '+r.countdown.toFixed(1)+'s':r.multiball?'三球激战':`${r.lock}/2 · ${r.lockLit?'LOCK 已亮':'清盾点亮'}`)
   el('lock-status').classList.toggle('on',r.lockLit||r.multiball)
+  set('upgrades',`${r.extraBalls} / Lv.${r.bumperTier}`)
+  set('hyper-status',`Lv.${r.hyper} / ${r.gravity>0?Math.ceil(r.gravity)+'s':'—'}`)
   const fuel=el('fuel')
   fuel.setAttribute('aria-label',`燃料 ${r.fuelCells} / 5`);fuel.classList.toggle('low',r.fuelLow)
   ;[...fuel.children].forEach((cell,i)=>cell.classList.toggle('full',i<r.fuelCells))
-  const idle=!game.started?'按 Space 或任一挡板开始':game.paused?'按 P 继续':r.over?'按 Space 重开':ready?`技巧球：${['高力度 → 01','中力度 → 02','低力度 → 03'][r.skillLane]}`:''
+  const idle=!game.started?'按 Space 或任一挡板开始':game.paused?'按 P 继续':r.over?'按 Space 重开':ready?`技巧球：${['高力度 → 01','中力度 → 02','低力度 → 03'][r.skillLane]} · 拉满高能发射`:''
   set('signal-text',now<signalUntil&&!game.paused&&!r.over?signal:idle)
   const message=el('table-message')
   message.hidden=!game.paused&&!r.over
@@ -236,22 +240,22 @@ function display(now:number){
   pauseButton.setAttribute('aria-pressed',String(game.paused))
 }
 
-let previous=performance.now(), lastRender=0, captureHold=false
+let previous=performance.now(), lastRender=0, captureHold=false, animationFrames=0, renderFrames=0
 function loop(now:number){
-  requestAnimationFrame(loop)
+  requestAnimationFrame(loop);animationFrames++
   const dt=Math.min(.24,(now-previous)/1000);previous=now
   if(!captureHold)game.update(dt)
+  audio.setGravity(game.rules.gravity>0&&!game.paused&&!game.rules.over&&!game.rules.tilted)
   audio.setMode(settings.track,game.rules.hotMusic,game.started&&!game.paused&&!game.rules.over)
   for(const e of game.rules.events.splice(0)){
     view.event(e);audio.play(e)
     if(e.headline){
-      const level=['tilt','multiball'].includes(e.cue)?3:['skill','mission','jackpot','drain'].includes(e.cue)?2:1
+      const level=['tilt','multiball','countdown','lock','extra'].includes(e.cue)?3:['skill','mission','jackpot','drain'].includes(e.cue)?2:1
       if(now>=signalUntil||level>=priority){signal=e.headline;signalUntil=now+(level>=2?3100:2100);priority=level}
     }
   }
-  const active=!game.paused&&!game.rules.over&&(game.charging||game.bats.some(b=>b.held||b.omega!==0)||game.balls.some(b=>b.mode!=='ready'))
-  if(active||view.cameraMoving||now-lastRender>=80){
-    display(now);view.render(game,Math.min(.10,(now-(lastRender||now-16))/1000));lastRender=now
+  if(!document.hidden&&(!game.paused||view.cameraMoving||now-lastRender>=80)){
+    renderFrames++;display(now);view.render(game,Math.min(.10,(now-(lastRender||now-16))/1000));lastRender=now
   }
 }
 requestAnimationFrame(loop)
@@ -259,14 +263,14 @@ requestAnimationFrame(loop)
 if(new URLSearchParams(location.search).has('verify')){
   const place=(x:number,y:number,vx:number,vy:number)=>{
     game.start()
-    const b=game.balls[0];game.balls=[b]
+    const b=game.balls[0]
     Object.assign(b,{x,y,z:0,vx,vy,mode:'play',cooldown:0,t:0,cradle:0,idle:0})
   }
   Object.assign(window,{__pinballDebug:{
-    snapshot:()=>({
-      game:{started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
+    snapshot:()=>({animationFrames,renderFrames,
+      game:{pending:game.pendingSpawns,countdown:game.rules.countdown,lock:game.rules.lock,fuel:game.rules.fuel,hyper:game.rules.hyper,gravity:game.rules.gravity,bumperTier:game.rules.bumperTier,extras:game.rules.extraBalls,teleports:game.rules.wormMultiplier,started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
         flips:[...game.flips],charging:game.charging,angles:game.bats.map(b=>b.angle),ball:game.rules.ball,post:game.rules.postActive,
-        balls:game.balls.map(({x,y,z,mode})=>({x,y,z,mode})),score:game.rules.score,mission:game.rules.mission,progress:game.rules.progress,
+        balls:game.balls.map(({x,y,z,mode,vx,vy})=>({x,y,z,mode,vx,vy})),score:game.rules.score,mission:game.rules.mission,progress:game.rules.progress,
         lamps:game.rules.guidance,multiball:game.rules.multiball,jackpot:game.rules.jackpot},
       camera:settings.camera,quality:settings.quality,bloom:settings.bloom,pixelRatio:view.pixelRatio,shadowSize:view.shadowSize,cameraMoving:view.cameraMoving,perspective:view.camera.isPerspectiveCamera,audio:audio.status(),
       webgl:view.renderer.getContext() instanceof WebGL2RenderingContext&&!view.renderer.getContext().isContextLost(),
@@ -278,6 +282,12 @@ if(new URLSearchParams(location.search).has('verify')){
       const {a,b,dir}=batPose(2,UPPER_BAT.rest), t=.74
       place(a.x+(b.x-a.x)*t-dir*Math.sin(UPPER_BAT.rest)*.39,a.y+(b.y-a.y)*t+Math.cos(UPPER_BAT.rest)*.39,0,-9)
     },
-    multiball:()=>{place(RAMP_MOUTH.x,RAMP_MOUTH.y-.05,0,17);game.rules.mission=3;game.rules.progress=0;game.rules.startMultiball()},
+    lockShot:()=>{game.rules.lightLock();place(WORM.x,WORM.y-.52,0,11)},
+    rampShot:()=>place(RAMP_MOUTH.x,RAMP_MOUTH.y-.05,0,17),
+    fuelShot:()=>{game.rules.fuel=.1;place(FUEL_PASSAGE[0].x,FUEL_PASSAGE[0].y-.4,0,15)},
+    wormShot:()=>{game.rules.lockReady=false;place(WORM.x,WORM.y-.52,0,11)},
+    hyperShot:()=>place(KICKOUT.x,KICKOUT.y-.55,0,8),
+    gravityShot:()=>place(WELL.x,WELL.y,0,0),
+    advance:(seconds:number)=>{for(let i=0;i<seconds*600;i++)game.step()},
   }})
 }

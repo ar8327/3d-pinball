@@ -114,7 +114,7 @@ h1 small {font-size:12px;font-weight:620;color:var(--muted);margin-left:4px}
   .assignment {grid-area:mission;padding:5px 10px 6px;border:0}
   .assignment h2,#signal-text {display:none}
   #mission-hint {font-size:12px;line-height:1.35;min-height:0}
-  .status {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:3px}
+  .status {grid-template-columns:repeat(3,minmax(0,1fr));gap:3px 8px;margin-top:3px}
   .status>div {gap:3px;justify-content:start}
   .status dt,.status dd {font-size:10px}
   .fuel-cells i {width:6px;height:6px}
