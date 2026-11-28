@@ -3,8 +3,11 @@ import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import { batPose, Pinball, STEP } from './physics'
 import type { Rail, XY } from './table'
 import type { Ball } from './physics'
-import { Rules } from './rules'
-import { ARCS, BAT, BUMPERS, EXTRA_BALL_FEEDS, LANES, LANE_LINE, LOWER, LOWER_CENTER, MISSIONS, MULTIPLIERS, PLUNGER, RAILS, RADIUS, RAMP_END, RAMP_MOUTH, SPINNER, TARGETS, WORM, rampAt } from './table'
+import { LAUNCH_SAVE, MULTI_SAVE, Rules } from './rules'
+import { ARCS, BAT, BUMPERS, EXTRA_BALL_FEEDS, GRAVITY_POST, KICKOUT, LANES, LANE_LINE, LEFT_ORBIT, LEFT_WALL,
+  LOWER, LOWER_CENTER, MISSIONS, MULTIPLIERS, ORBIT_GATE, ORBIT_GUIDES, OUTLANE_LINE, OUTLANE_RIGHT_WALL, PLUNGER,
+  POSTS, RAILS, RADIUS, RAMP_END, RAMP_ENTRY_HALF, RAMP_MOUTH, ROLLOVER_DIVIDERS, SPINNER, TARGETS, UPPER_BAT, WORM,
+  leftOrbitAt, rampAt } from './table'
 
 const advance = (p:Pinball,sec:number) => { for(let i=0;i<Math.round(sec/STEP);i++)p.step() }
 function setBall(g:Pinball,x:number,y:number,vx:number,vy:number): Ball {
@@ -26,11 +29,11 @@ describe('连续碰撞',()=>{
     const wall=new Pinball(), ball=setBall(wall,5.28,9.0,41,0)
     advance(wall,.007)
     expect(ball.vx).toBeLessThan(0)
-    expect(ball.x).toBeLessThan(5.42)
+    expect(ball.x).toBeLessThan(5.53)
     const roof=new Pinball(), corner=setBall(roof,4.56,18.19,26,30)
     advance(roof,.045)
-    expect(corner.x).toBeLessThan(5.47)
-    expect(corner.y).toBeLessThan(19.41)
+    expect(corner.x).toBeLessThan(5.56)
+    expect(corner.y).toBeLessThan(19.48)
     for(const side of [0,1] as const){
       const game=new Pinball(), sign=side===0?1:-1
       const b=setBall(game,LOWER_CENTER-sign*(BAT.x-.89),BAT.y+1.59,0,-41)
@@ -45,7 +48,7 @@ describe('连续碰撞',()=>{
       const game=new Pinball()
       game.bats[side].angle=angle
       const {a,b,dir}=batPose(side,angle), qx=a.x+(b.x-a.x)*point, qy=a.y+(b.y-a.y)*point
-      setBall(game,qx-dir*Math.sin(angle)*.49,qy+Math.cos(angle)*.49,0,-10)
+      setBall(game,qx-dir*Math.sin(angle)*.42,qy+Math.cos(angle)*.42,0,-10)
       game.flip(side,true)
       advance(game,.014)
       return game.balls[0]
@@ -65,11 +68,11 @@ describe('连续碰撞',()=>{
     game.bats[0].angle=BAT.up;game.flip(0,true)
     advance(game,1.8)
     expect(b.cradle).toBeGreaterThan(1)
-    expect(b.y-BAT.y).toBeCloseTo(.66,1)
+    expect(b.y-BAT.y).toBeCloseTo(.565,2)
     game.flip(0,false)
     advance(game,.25)
     expect(b.cradle).toBe(0)
-    expect(b.y).toBeLessThan(BAT.y+.55)
+    expect(b.y).toBeLessThan(BAT.y+.50)
   })
   it('双球高速正碰会换向且不重叠',()=>{
     const game=new Pinball(), a=setBall(game,-.65,8,35,0)
@@ -94,12 +97,12 @@ describe('从机关到任务',()=>{
     expect(game.balls[0].y).toBeGreaterThan(6)
     advance(game,1)
     expect(game.balls[0].mode).toBe('play')
-    expect(game.rules.save).toBeGreaterThan(9)
+    expect(game.rules.save).toBeGreaterThan(3)
     expect(game.rules.lanes[1]).toBe(true)
     expect(game.rules.score).toBeGreaterThanOrEqual(8150)
     expect(game.rules.events.some(e=>e.cue==='skill')).toBe(true)
   })
-  it('四个实体星云缓冲器都能主动弹射并计分',()=>{
+  it('五个实体缓冲器都能主动弹射并计分',()=>{
     BUMPERS.forEach(({x,y,r},index)=>{
       const game=new Pinball(), b=setBall(game,x,y-r-RADIUS-.06,0,7.1)
       for(let i=0;i<34&&!game.rules.events.some(e=>e.cue==='bumper');i++)game.step()
@@ -140,26 +143,29 @@ describe('从机关到任务',()=>{
     expect(game.rules.multiball).toBe(true)
     advance(game,.68)
     expect(game.balls).toHaveLength(3)
-    expect(game.rules.save).toBeGreaterThan(13)
+    expect(game.rules.save).toBeGreaterThan(7.15)
     expect(b.mode).toBe('play')
     for(let i=0;i<3;i++)game.rules.hit('ramp',3,8)
     expect(game.rules.jackpot).toBe(3)
     expect(game.rules.events.some(e=>e.headline==='SUPER JACKPOT!')).toBe(true)
     expect(game.rules.score).toBeGreaterThan(90000)
   })
-  it('实体落靶复位并点亮护盾与锁球，护盾在左外道工作',()=>{
+  it('实体落靶复位并点亮护盾与锁球，护盾让左右外道各救一次',()=>{
     const game=new Pinball()
-    TARGETS.forEach((p,i)=>{
+    TARGETS.slice(0,4).forEach((p,i)=>{
       setBall(game,p.x,p.y-.49,0,12)
       advance(game,.028)
       expect(game.rules.targets[i]).toBe(true)
     })
-    expect(game.rules.kickback).toBe(true);expect(game.rules.lockLit).toBe(true)
-    const b=setBall(game,-5.16,4.4,0,-8)
-    advance(game,.02)
-    expect(b.vy).toBeGreaterThan(16);expect(game.rules.kickback).toBe(false)
+    expect(game.rules.kickbacks).toEqual([true,true]);expect(game.rules.lockLit).toBe(true)
+    expect(game.rules.postActive).toBe(true)
+    for(const [i,x] of [-5.17,3.95].entries()){
+      const b=setBall(game,x,OUTLANE_LINE+.06,0,-8)
+      advance(game,.02)
+      expect(b.vy).toBeGreaterThan(18);expect(game.rules.kickbacks[i]).toBe(false)
+    }
     advance(game,2.3)
-    expect(game.rules.targets).toEqual([false,false,false,false])
+    expect(game.rules.targets.every(t=>!t)).toBe(true)
   })
   it('换道和回滚灯倍率按 1/2/3/5/8/10 阶梯提升',()=>{
     const r=new Rules()
@@ -175,14 +181,16 @@ describe('从机关到任务',()=>{
   })
   it('四项任务顺序完成、晋升并以多球结束黑洞决战',()=>{
     const r=new Rules()
-    const cues=['bumper','spinner','target','worm'] as const
+    const cues=['bumper','orbit','target','ramp'] as const
     MISSIONS.forEach((m,i)=>{
       expect(r.missionInfo).toBe(m)
+      if(i===3)r.startMultiball()
       for(let j=0;j<m.total;j++)r.hit(cues[i],0,0,j)
       expect(r.mission).toBe(i+1);expect(r.rank).toBe(i+1)
       expect(r.progress).toBe(0)
     })
     expect(r.multiball).toBe(true)
+    expect(r.jackpot).toBe(3)
     expect(r.events.filter(e=>e.cue==='mission')).toHaveLength(4)
   })
   it('保球不消耗球数；三次摇台 TILT、禁得分并在下一球恢复',()=>{
@@ -212,9 +220,9 @@ describe('从机关到任务',()=>{
 describe('确定性压力路径',()=>{
   it('30,000 个物理子步保持动态、边界与数值稳定',()=>{
     let game=new Pinball(), active=0, launches=0, total=0
-    let forceMulti=0
+    let forceMulti=0, recoveries=0
     for(let i=0;i<30000;i++) {
-      if(game.rules.over) {total+=game.rules.score;game=new Pinball()}
+      if(game.rules.over) {total+=game.rules.score;recoveries+=game.boundaryRecoveries;game=new Pinball()}
       if(!game.started)game.start()
       const ready=game.balls.some(b=>b.mode==='ready')
       if(ready&&!game.charging){ game.plunger(true); ++launches }
@@ -223,16 +231,17 @@ describe('确定性压力路径',()=>{
         const b=game.balls.find(b=>b.mode==='play'&&b.y<3.7&&b.y>2.4&&b.vy<0&& (j===0 ? b.x<0 : b.x>0))
         game.flip(j,!!b&&i<21500)
       }
-      if(i<19000&&i%3500===2400&&!ready&&!game.rules.multiball){game.rules.startMultiball();forceMulti++}
+      if((i===2400||i===15400)&&!ready&&!game.rules.multiball){game.rules.startMultiball();forceMulti++}
       game.step()
       game.rules.events.length=0
       for(const b of game.balls){
         active+=b.mode==='play'?1:0
-        if(![b.x,b.y,b.z,b.vx,b.vy].every(Number.isFinite) || (b.mode==='play'&&b.y<15&&b.x>4.72) || Math.abs(b.x)>5.63 || b.y>19.98 || b.idle>1.455 || b.z>3.1) {
+        if(![b.x,b.y,b.z,b.vx,b.vy].every(Number.isFinite) || (b.mode==='play'&&b.y<14&&b.y>0.9&&b.x>4.57) || Math.abs(b.x)>5.63 || b.y>19.73 || b.idle>1.455 || b.z>3.1) {
           throw new Error(`第 ${i} 步越界或卡住：${JSON.stringify(b)}`)
         }
       }
     }
+    expect(recoveries+game.boundaryRecoveries).toBe(0)
     expect(launches).toBeGreaterThan(0)
     expect(forceMulti).toBeGreaterThan(0)
     expect(active).toBeGreaterThan(12000)
@@ -259,8 +268,9 @@ function aimedShot(side:0|1,point:number,vx:number) {
 describe('精修回归',()=>{
   it('两内道和两外道满足实体净宽，球沿两侧内道滚入挡板击球区',()=>{
     for(const [i,{side,guides,slingRails,outWall}] of LOWER.entries()){
-      const outer=i===0?RAILS[0]:RAILS[5]
+      const outer=i===0?LEFT_WALL:OUTLANE_RIGHT_WALL
       for(const guide of guides){
+        expect(gapToRail(POSTS[6+i],guide)-POSTS[6+i].r).toBeGreaterThanOrEqual(.72)
         for(const sling of slingRails)expect(minGap(guide,sling)).toBeGreaterThanOrEqual(.72)
         for(const border of [outer,outWall])expect(minGap(guide,border)).toBeGreaterThanOrEqual(.68)
       }
@@ -276,7 +286,8 @@ describe('精修回归',()=>{
       expect(game.rules.events.some(e=>e.cue==='sling')).toBe(false)
     }
     const gap=batPose(1,BAT.rest).b.x-batPose(0,BAT.rest).b.x-2*BAT.radius
-    expect(gap).toBeCloseTo(.68,2)
+    expect(gap/(2*RADIUS)).toBeGreaterThanOrEqual(2)
+    expect(gap/(2*RADIUS)).toBeLessThanOrEqual(2.25)
   })
   it('左挡板跨台直打进入曲速斜坡，实测入射比超过旧阈值',()=>{
     const {game,ball}=aimedShot(0,1.01,1.5)
@@ -291,11 +302,11 @@ describe('精修回归',()=>{
     const {game,ball}=aimedShot(1,.985,0)
     advance(game,.26)
     expect(ball.mode).toBe('worm')
-    expect(game.rules.targets).toEqual([false,false,false,false])
+    expect(game.rules.targets.every(t=>!t)).toBe(true)
   })
   it('地面经过旋转门不触发，只有高架上行到门才转动',()=>{
-    const game=new Pinball(), ball=setBall(game,SPINNER.x,SPINNER.y-.25,0,11)
-    advance(game,.08)
+    const game=new Pinball(), ball=setBall(game,SPINNER.x+.36,SPINNER.y-.25,0,11)
+    advance(game,.038)
     expect(ball.y).toBeGreaterThan(SPINNER.y)
     expect(game.spinRate).toBe(0)
     expect(game.spinner).toBe(0)
@@ -307,7 +318,7 @@ describe('精修回归',()=>{
   it('多球实际生成前检查障碍物净空和已有球；首选被占用时会换位置',()=>{
     for(const p of EXTRA_BALL_FEEDS){
       expect(Math.min(...RAILS.map(rail=>gapToRail(p,rail)))).toBeGreaterThan(RADIUS+.17)
-      for(const {x,y,r} of BUMPERS)expect(Math.hypot(p.x-x,p.y-y)-r).toBeGreaterThan(RADIUS+.17)
+      for(const {x,y,r} of [...BUMPERS,...POSTS,WORM,KICKOUT])expect(Math.hypot(p.x-x,p.y-y)-r).toBeGreaterThan(RADIUS+.17)
       for(const {x,y} of TARGETS)expect(Math.hypot(p.x-x,p.y-y)).toBeGreaterThan(RADIUS+.53)
     }
     for(const blocked of [false,true]){
@@ -340,7 +351,7 @@ describe('精修回归',()=>{
           const angle=Math.atan2(b.y-arc.y,b.x-arc.x)
           if(angle>=arc.min&&angle<=arc.max)expect(Math.hypot(b.x-arc.x,b.y-arc.y)+RADIUS+.075).toBeLessThanOrEqual(arc.r)
         }
-        for(const divider of RAILS.slice(9,13))expect(gapToRail(b,divider)).toBeGreaterThanOrEqual(RADIUS)
+        for(const divider of ROLLOVER_DIVIDERS)expect(gapToRail(b,divider)).toBeGreaterThanOrEqual(RADIUS)
         expect(game.rules.score).toBe(0)
       }
       if(b.mode==='play'&&b.y>LANE_LINE)expect(game.rules.score).toBe(0)
@@ -354,5 +365,159 @@ describe('精修回归',()=>{
       }
     }
     expect(crossed).toBe(true)
+  })
+})
+
+describe('第二代球台',()=>{
+  it('小球真实漏出中缝；中央防漏柱默认无碰撞，清靶升起后有效并预警收回',()=>{
+    expect(2*RADIUS).toBeCloseTo(.38)
+    const direct=new Pinball(), b=setBall(direct,LOWER_CENTER,3.4,0,-11)
+    expect(direct.rules.postActive).toBe(false)
+    advance(direct,.38)
+    expect(b.y).toBeLessThan(.7);expect(direct.rules.ball).toBe(2)
+    const rescued=new Pinball()
+    for(let i=0;i<4;i++)rescued.rules.hit('target',0,10,i)
+    const saved=setBall(rescued,GRAVITY_POST.x,3.4,0,-11)
+    advance(rescued,.14)
+    expect(saved.vy).toBeGreaterThan(6)
+    expect(rescued.rules.ball).toBe(1)
+    expect(rescued.rules.events.some(e=>e.headline==='中央防漏柱救球')).toBe(true)
+    rescued.rules.tick(5.7)
+    expect(rescued.rules.postWarning).toBe(true)
+    rescued.rules.tick(1.6)
+    expect(rescued.rules.postActive).toBe(false)
+    setBall(rescued,GRAVITY_POST.x,3.4,0,-11)
+    advance(rescued,.38)
+    expect(rescued.rules.ball).toBe(2)
+  })
+  it('没有护盾时，左右外道都消耗本球；发球和多球保球按 4.5 / 8 秒到期',()=>{
+    for(const {side} of LOWER){
+      const g=new Pinball()
+      setBall(g,LOWER_CENTER+side*4.48,6.7,0,-7)
+      advance(g,2.7)
+      expect(g.rules.ball,'外道 '+side).toBe(2)
+      expect(g.rules.events.some(e=>e.cue==='save')).toBe(false)
+    }
+    const r=new Rules()
+    r.launch();expect(r.save).toBe(LAUNCH_SAVE);expect(r.save).toBe(4.5)
+    r.startMultiball();expect(r.save).toBe(MULTI_SAVE);expect(r.save).toBe(8)
+    r.tick(8);expect(r.save).toBe(0)
+  })
+  it('右键联动上挡板，可切过球台实际打中对侧攻击缓冲器',()=>{
+    const g=new Pinball(), {a,b,dir}=batPose(2,UPPER_BAT.rest), angle=UPPER_BAT.rest, t=.74
+    const ball=setBall(g,a.x+(b.x-a.x)*t-dir*Math.sin(angle)*.39,a.y+(b.y-a.y)*t+Math.cos(angle)*.39,0,-9)
+    g.flip(1,true);advance(g,.032)
+    expect(g.bats[2].angle).toBeCloseTo(UPPER_BAT.up,3)
+    expect(g.bats[1].angle).toBeGreaterThan(.45)
+    expect(g.bats[0].angle).toBe(BAT.rest)
+    expect(ball.vx).toBeLessThan(-12)
+    advance(g,.12)
+    expect(g.rules.events.find(e=>e.cue==='bumper')?.index).toBe(1)
+    g.flip(1,false);advance(g,.062)
+    expect(g.bats[2].angle).toBeCloseTo(UPPER_BAT.rest,3)
+  })
+  it('六个站立靶真实反弹；燃料续航、红灯、停表与增压双倍循环',()=>{
+    const g=new Pinball(), r=g.rules
+    r.tick(66)
+    expect(r.fuelLow).toBe(true);expect(r.guidance.fuel).toBe('red')
+    r.tick(18);r.hit('bumper',0,14);expect(r.progress).toBe(0)
+    for(const [j,p] of TARGETS.slice(4).entries()){
+      const ball=setBall(g,p.x,p.y-.35,0,11)
+      advance(g,.022)
+      expect(ball.vy,`立靶 ${j+4}`).toBeLessThan(0)
+      expect(r.events.some(e=>e.cue===(j<3?'fuel':'boost')&&e.index===j+4)).toBe(true)
+    }
+    expect(r.fuel).toBeGreaterThan(.99);expect(r.guidance.fuel).toBe('off')
+    expect(r.targets.every(t=>!t)).toBe(true)
+    expect(r.scoringFactor).toBe(2)
+    const score=r.score
+    r.hit('bumper',0,14);expect(r.progress).toBe(1)
+    expect(r.score-score).toBeGreaterThanOrEqual(700)
+    r.tick(14);expect(r.scoringFactor).toBe(1)
+    r.fuel=.1;r.hit('lane',LANES[0],LANE_LINE)
+    expect(r.fuel).toBeCloseTo(.33)
+  })
+  it('每根橡胶桩都参与连续碰撞；超空间弹射槽实际捕获、蓄力、发射并逐级奖励',()=>{
+    for(const [i,p] of POSTS.entries()){
+      const g=new Pinball()
+      const direction=i===6||i===7?-1:1
+      const ball=setBall(g,p.x,p.y-direction*(p.r+RADIUS+.035),0,direction*8)
+      advance(g,.013)
+      expect(g.rules.events.some(e=>e.cue==='rubber'&&e.index===i),'立柱 '+i).toBe(true)
+      expect(direction*ball.vy).toBeLessThan(-5)
+    }
+    const g=new Pinball()
+    for(let i=1;i<=5;i++){
+      const ball=setBall(g,KICKOUT.x,KICKOUT.y-.56,0,8)
+      advance(g,.028)
+      expect(ball.mode).toBe('kickout');expect(g.rules.hyper).toBe(i)
+      expect(g.rules.guidance.kick).toBe('cyan')
+      advance(g,.50)
+      expect(ball.mode).toBe('play');expect(ball.vy).toBeLessThan(-22)
+    }
+    expect(g.rules.events.filter(e=>e.cue==='kickFire')).toHaveLength(5)
+    expect(g.rules.postActive).toBe(true)
+  })
+  it('左主挡板用较晚的击球时机可以直瞄左环道',()=>{
+    const g=new Pinball(), angle=.415, t=.34, d=BAT.radius+RADIUS+.043
+    const {a,b,dir}=batPose(0,angle)
+    const ball=setBall(g,a.x+(b.x-a.x)*t-dir*Math.sin(angle)*d,a.y+(b.y-a.y)*t+Math.cos(angle)*d,0,-10)
+    g.bats[0].angle=angle
+    g.flip(0,true)
+    for(let i=0;i<370&&ball.mode==='play';i++)g.step()
+    expect(ball.mode).toBe('leftOrbit')
+    expect(g.rules.events.map(e=>e.cue)).toEqual(['flip'])
+  })
+  it('左侧高速环道跑完整圈并从顶部实球入道；止回门挡住逆向回球',()=>{
+    const g=new Pinball(), ball=setBall(g,LEFT_ORBIT.x,LEFT_ORBIT.y-.065,0,18)
+    g.rules.mission=1
+    advance(g,.018);expect(ball.mode).toBe('leftOrbit')
+    expect(g.rules.progress).toBe(0)
+    let top=0
+    for(let i=0;i<980&&ball.mode==='leftOrbit';i++){g.step();top=Math.max(top,ball.y)}
+    expect(top).toBeGreaterThan(19.1);expect(top).toBeLessThan(19.4)
+    expect(ball.mode).toBe('play');expect(ball.x).toBeCloseTo(LANES[0])
+    expect(g.rules.progress).toBe(1)
+    advance(g,.12);expect(g.rules.lanes[0]).toBe(true)
+    const reverse=setBall(g,LEFT_ORBIT.x,ORBIT_GATE.a.y+.34,0,-12)
+    advance(g,.04)
+    expect(reverse.vy).toBeGreaterThan(6)
+  })
+  it('通道结构留出至少 1.5 个球径；左环道整条线路避开柱和顶弧',()=>{
+    const min=1.5*(2*RADIUS)
+    expect(minGap(OUTLANE_RIGHT_WALL,RAILS[2])).toBeGreaterThan(min)
+    expect(5.70-.08-PLUNGER.x).toBeGreaterThan(RADIUS*2)
+    expect(PLUNGER.x-(4.60+.09)).toBeGreaterThan(RADIUS*2)
+    expect(2*RAMP_ENTRY_HALF).toBeGreaterThan(min)
+    for(const [i,lane] of LANES.entries()){
+      expect(minGap(ROLLOVER_DIVIDERS[i],ROLLOVER_DIVIDERS[i+1])).toBeGreaterThan(min)
+      for(const p of POSTS.filter(p=>p.y>16))expect(Math.abs(lane-p.x)-p.r).toBeGreaterThan(min)
+    }
+    for(const q of ORBIT_GUIDES)expect(minGap(LEFT_WALL,q)).toBeGreaterThan(min)
+    for(let i=0;i<=400;i++){
+      const p=leftOrbitAt(i/400)
+      for(const q of [...POSTS,...BUMPERS])expect(Math.hypot(p.x-q.x,p.y-q.y)-q.r).toBeGreaterThan(RADIUS+.10)
+      for(const q of ROLLOVER_DIVIDERS)expect(gapToRail(p,q)).toBeGreaterThan(RADIUS)
+      expect(p.y+RADIUS+.08).toBeLessThan(19.73)
+      const a=ARCS[0]
+      if(p.x<a.x&&p.y>a.y)expect(Math.hypot(p.x-a.x,p.y-a.y)+RADIUS+.075).toBeLessThan(a.r)
+    }
+  })
+  it('指引只亮当前目标、可用奖励与危险，任务完成后立即切换',()=>{
+    const r=new Rules()
+    expect(Object.entries(r.guidance).filter(([,x])=>x!=='off')).toEqual([['attack','gold']])
+    for(let i=0;i<6;i++)r.hit('bumper',0,14)
+    expect(r.guidance).toMatchObject({attack:'off',warp:'gold',orbit:'gold'})
+    for(let i=0;i<3;i++)r.hit('orbit',LEFT_ORBIT.x,LEFT_ORBIT.y)
+    expect(r.guidance).toMatchObject({warp:'off',orbit:'off',shield:'gold'})
+    for(let i=0;i<4;i++)r.hit('target',0,10,i)
+    expect(r.guidance).toMatchObject({shield:'off',worm:'cyan'})
+    expect(r.objective).toContain('青色')
+    r.hit('worm',WORM.x,WORM.y)
+    expect(r.guidance).toMatchObject({worm:'off',warp:'gold'})
+    expect(r.objective).toContain('Jackpot')
+    r.fuel=.18;expect(r.guidance.fuel).toBe('red')
+    r.fuel=0;expect(r.objective).toContain('红色')
+    r.tilt=1;expect(Object.values(r.guidance).every(l=>l==='off')).toBe(true)
   })
 })

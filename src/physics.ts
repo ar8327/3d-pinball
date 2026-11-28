@@ -1,30 +1,31 @@
 import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import type { Hit } from './collision'
 import { Rules } from './rules'
-import { ARCS, BAT, BUMPERS, EXTRA_BALL_FEEDS, LANES, LANE_LINE, LOWER_CENTER, PLUNGER, RADIUS, RAILS, RAMP_END, RAMP_MOUTH, SPINNER, TARGETS, WORM, SHOOTER_ARC_START, rampAt, shooterAt, laneForCharge } from './table'
+import { ARCS, BATS, BUMPERS, DRAIN_LINE, EXTRA_BALL_FEEDS, GRAVITY_POST, KICKOUT, LANES, LANE_LINE,
+  LEFT_ORBIT, LOWER, ORBIT_GATE, OUTLANE_LINE, PLUNGER, POSTS, RADIUS, RAILS, RAMP_END,
+  RAMP_ENTRY_HALF, RAMP_MOUTH, SPINNER, TARGET_FACE, TARGETS, WORM, SHOOTER_ARC_START,
+  leftOrbitAt, rampAt, shooterAt, laneForCharge } from './table'
 
 export const STEP = 1/600
-const GRAVITY = 9.8, MAX_SPEED = 41
+const GRAVITY = 11.15, MAX_SPEED = 42
 const FLIP_RATE = 33, RETURN_RATE = 17
 const lerp = (a: number,b: number,t: number) => a+(b-a)*t
-export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm'
+export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm' | 'kickout' | 'leftOrbit'
 export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number }
-type Contact = Hit & { type: 'rail' | 'arc' | 'bumper' | 'bat' | 'target'; i: number }
+type Contact = Hit & { type: 'rail' | 'arc' | 'bumper' | 'bat' | 'target' | 'post' | 'rubber'; i: number }
 type Side = 0 | 1
+type BatIndex = 0 | 1 | 2
 type Paddle = { angle: number; omega: number; held: boolean }
 const apron = { x: 5.97, y: 20 }
 
-export function batPose(side: Side, angle: number) {
-  const dir = side === 0 ? 1 : -1
-  const a = { x: LOWER_CENTER-BAT.x*dir, y: BAT.y }
-  return { a, b: { x: a.x + Math.cos(angle)*BAT.length*dir, y: a.y + Math.sin(angle)*BAT.length }, dir }
+export function batPose(index:BatIndex,angle:number) {
+  const {x,y,dir,length}=BATS[index], a={x,y}
+  return {a,b:{x:x+Math.cos(angle)*length*dir,y:y+Math.sin(angle)*length},dir}
 }
 
 export class Pinball {
   readonly rules: Rules
-  readonly bats: [Paddle,Paddle] = [
-    { angle: BAT.rest, omega: 0, held: false }, { angle: BAT.rest, omega: 0, held: false },
-  ]
+  readonly bats: Paddle[] = BATS.map(b=>({angle:b.rest,omega:0,held:false}))
   balls: Ball[] = []
   started = false
   paused = false
@@ -36,6 +37,7 @@ export class Pinball {
   nudges = 0
   flips = [0,0]
   time = 0
+  boundaryRecoveries = 0
   private accumulator = 0
   private clicks = 0
   private nextId = 1
@@ -57,9 +59,10 @@ export class Pinball {
     const flip = this.bats[side]
     if (flip.held === down) return
     flip.held = down
+    if(side===1)this.bats[2].held=down
     if (!this.started || this.paused || this.rules.tilted || this.rules.over) return
     if (down) { this.flips[side]++; this.rules.laneChange(side === 0 ? -1 : 1) }
-    this.rules.emit(down ? 'flip' : 'release', undefined, batPose(side,flip.angle).a.x, BAT.y, side)
+    this.rules.emit(down ? 'flip' : 'release', undefined, BATS[side].x, BATS[side].y, side)
   }
   plunger(down: boolean) {
     if (down) {
@@ -90,15 +93,15 @@ export class Pinball {
   }
   step() {
     this.time += STEP
-    this.rules.tick(STEP)
+    this.rules.tick(STEP,this.balls.some(b=>b.mode!=='ready'))
     if (this.charging) {
       this.charge = Math.min(1,this.charge+STEP/1.14)
       const detent = Math.floor(this.charge*7)
       if (detent !== this.clicks) { this.clicks = detent; this.rules.emit('charge',undefined,undefined,undefined,undefined,this.charge) }
     }
-    this.bats.forEach(bat=>{
+    this.bats.forEach((bat,i)=>{
       const active = bat.held && !this.rules.tilted
-      const goal = active ? BAT.up : BAT.rest, before = bat.angle
+      const goal = active ? BATS[i].up : BATS[i].rest, before = bat.angle
       const rate = active ? FLIP_RATE : RETURN_RATE
       bat.angle += Math.sign(goal-before)*Math.min(Math.abs(goal-before),rate*STEP)
       bat.omega = (bat.angle-before)/STEP
@@ -139,6 +142,25 @@ export class Pinball {
       if (t === 1) { b.mode = 'play'; b.vx = 0; b.vy = -6.9 }
       return
     }
+    if (b.mode === 'leftOrbit') {
+      const t=b.t=Math.min(1,b.t+STEP/b.duration), p=leftOrbitAt(t)
+      b.x=p.x; b.y=p.y
+      if(t===1){
+        b.mode='play'; b.vx=0; b.vy=-11
+        this.rules.hit('orbit',LEFT_ORBIT.x,LEFT_ORBIT.y)
+      }
+      return
+    }
+    if (b.mode === 'kickout') {
+      const t=b.t+=STEP
+      b.x=lerp(b.x,KICKOUT.x,.087);b.y=lerp(b.y,KICKOUT.y,.087);b.z=-Math.min(.21,t*1.8)
+      if(t>=.48) {
+        b.x=KICKOUT.x+.045;b.y=KICKOUT.y-.19;b.z=0
+        b.mode='play';b.vx=1.6;b.vy=-24;b.cooldown=.43
+        this.rules.emit('kickFire',undefined,b.x,b.y)
+      }
+      return
+    }
     if (b.mode === 'ramp') {
       const beforeY=b.y
       const p = rampAt(b.t = Math.min(1,b.t+STEP/b.duration))
@@ -170,14 +192,15 @@ export class Pinball {
 
     let onHeldBat = false
     this.bats.forEach((bat,i)=>{
-      if (!bat.held || bat.angle < BAT.up-.008 || b.y < BAT.y+.24 || Math.hypot(b.vx,b.vy) > 2.2) return
-      const {a,b:tip,dir} = batPose(i as Side,bat.angle)
+      const def=BATS[i]
+      if (i===2 || !bat.held || bat.angle < def.up-.008 || b.y < def.y+.24 || Math.hypot(b.vx,b.vy) > 2.2) return
+      const {a,b:tip,dir} = batPose(i as BatIndex,bat.angle)
       const p = closest(b.x,b.y,a.x,a.y,tip.x,tip.y)
-      if (p.t < .30 && Math.hypot(b.x-p.x,b.y-p.y) < RADIUS+BAT.radius+.075) {
+      if (p.t < .30 && Math.hypot(b.x-p.x,b.y-p.y) < RADIUS+def.radius+.075) {
         onHeldBat = true; b.cradle += STEP
         // A held bat and its adjacent guide form a shallow pocket at the heel.
         if (b.cradle > .045) {
-          b.x = lerp(b.x,a.x+.18*dir,.11); b.y = lerp(b.y,a.y+.66,.11)
+          b.x = lerp(b.x,a.x+.18*dir,.11); b.y = lerp(b.y,a.y+.565,.11)
           b.vx = 0; b.vy = 0
         }
       }
@@ -187,6 +210,7 @@ export class Pinball {
     b.idle = !onHeldBat && Math.hypot(b.vx,b.vy) < .85 ? b.idle+STEP : 0
     if (b.idle > 1.45) { b.vx = b.x < 0 ? 3.4 : -3.4; b.vy = 5.8; b.idle = 0 }
     if (b.y > apron.y || Math.abs(b.x) > apron.x) {
+      this.boundaryRecoveries++
       b.x = Math.max(-5.26,Math.min(5.26,b.x)); b.y = Math.min(19.31,b.y)
       b.vx = b.x > 0 ? -5 : 5; b.vy = -4
     }
@@ -201,18 +225,21 @@ export class Pinball {
         if (hit && (!best || hit.t < best.t || (hit.t === best.t && hit.depth > best.depth))) best = { ...hit,type,i }
       }
       RAILS.forEach(({a,b:tip,r},i)=>add(sweepCapsule(b.x,b.y,dx,dy,a,tip,RADIUS+r),'rail',i))
+      if(dy<0)add(sweepCapsule(b.x,b.y,dx,dy,ORBIT_GATE.a,ORBIT_GATE.b,RADIUS+ORBIT_GATE.r),'rail',-1)
+      if(this.rules.postActive)add(sweepCircle(b.x,b.y,dx,dy,GRAVITY_POST.x,GRAVITY_POST.y,RADIUS+GRAVITY_POST.r),'post',0)
+      POSTS.forEach((p,i)=>add(sweepCircle(b.x,b.y,dx,dy,p.x,p.y,RADIUS+p.r),'rubber',i))
       ARCS.forEach((arc,i)=>add(sweepArc(b.x,b.y,dx,dy,arc,RADIUS+.075),'arc',i))
       BUMPERS.forEach((p,i)=>add(sweepCircle(b.x,b.y,dx,dy,p.x,p.y,RADIUS+p.r),'bumper',i))
       TARGETS.forEach((p,i)=>{
-        if (!this.rules.targets[i]) add(sweepCapsule(b.x,b.y,dx,dy,{x:p.x-.21,y:p.y},{x:p.x+.21,y:p.y+.085},RADIUS+.07),'target',i)
+        if (!this.rules.targets[i]) add(sweepCapsule(b.x,b.y,dx,dy,{x:p.x-TARGET_FACE.half,y:p.y-TARGET_FACE.rise},{x:p.x+TARGET_FACE.half,y:p.y+TARGET_FACE.rise},RADIUS+TARGET_FACE.r),'target',i)
       })
       this.bats.forEach(({angle,omega},i)=>{
-        const {a,b:tip} = batPose(i as Side,angle)
+        const {a,b:tip} = batPose(i as BatIndex,angle)
         // Relative sweep against the moving local patch of the rotating capsule.
         const p = closest(b.x,b.y,a.x,a.y,tip.x,tip.y)
-        const w = omega*(i === 0 ? 1 : -1)
+        const w = omega*BATS[i].dir
         const wx = -(p.y-a.y)*w, wy = (p.x-a.x)*w
-        const hit = sweepCapsule(b.x,b.y,dx-wx*remaining,dy-wy*remaining,a,tip,RADIUS+BAT.radius)
+        const hit = sweepCapsule(b.x,b.y,dx-wx*remaining,dy-wy*remaining,a,tip,RADIUS+BATS[i].radius)
         add(hit,'bat',i)
       })
       if (!best) { b.x += dx; b.y += dy; break }
@@ -225,9 +252,9 @@ export class Pinball {
   }
 
   private respond(b: Ball,h: Contact) {
-    let surfaceX = 0, surfaceY = 0, bounce = .76, boost = 0
+    let surfaceX = 0, surfaceY = 0, bounce = .78, boost = 0
     if (h.type === 'bat') {
-      const bat = this.bats[h.i], {a,b:tip,dir} = batPose(h.i as Side,bat.angle)
+      const bat = this.bats[h.i], {a,b:tip,dir} = batPose(h.i as BatIndex,bat.angle)
       const p = closest(b.x,b.y,a.x,a.y,tip.x,tip.y)
       const w = bat.omega*dir
       surfaceX = -(p.y-a.y)*w; surfaceY = (p.x-a.x)*w
@@ -241,9 +268,15 @@ export class Pinball {
     const speed = (b.vx-surfaceX)*h.nx+(b.vy-surfaceY)*h.ny
     if (speed >= -.005) return
     if (h.type === 'bumper') {
-      if (!this.rules.tilted) boost = 12.8+1.25*Math.min(4,this.rules.bumpChain)
+      if (!this.rules.tilted) boost = 14.0+1.32*Math.min(4,this.rules.bumpChain)
       bounce = .87
       if (speed < -1.1 && b.cooldown < .12) { this.rules.hit('bumper',b.x,b.y,h.i); b.cooldown = .16 }
+    } else if (h.type === 'post') {
+      bounce=.88
+      if(speed<-2){boost=9;this.rules.hit('post',b.x,b.y)}
+    } else if (h.type === 'rubber') {
+      bounce=.93
+      if(speed<-1.5){this.rules.hit('rubber',b.x,b.y,h.i);boost=2.3}
     } else if (h.type === 'target') {
       bounce = .62
       if (speed < -1.25) this.rules.hit('target',b.x,b.y,h.i)
@@ -261,21 +294,33 @@ export class Pinball {
   }
   private sensors(b: Ball, x: number, y: number) {
     const dx = b.x-x,dy = b.y-y
-    if (b.cooldown <= 0 && y < RAMP_MOUTH.y && b.y >= RAMP_MOUTH.y && Math.abs(lerp(x,b.x,(RAMP_MOUTH.y-y)/dy)-RAMP_MOUTH.x) < .85 && b.vy > 7 && b.vx > -b.vy*.65 && b.vx < b.vy*.95) {
+    if (b.cooldown <= 0 && y < RAMP_MOUTH.y && b.y >= RAMP_MOUTH.y && Math.abs(lerp(x,b.x,(RAMP_MOUTH.y-y)/dy)-RAMP_MOUTH.x) < RAMP_ENTRY_HALF && b.vy > 7 && b.vx > -b.vy*.65 && b.vx < b.vy*.95) {
       b.mode = 'ramp'; b.t = 0; b.rampEntry=b.x-RAMP_MOUTH.x
       b.duration = Math.max(2.3,Math.min(3.4,3.65-b.vy*.056))
       this.rules.hit('ramp',RAMP_MOUTH.x,RAMP_MOUTH.y)
       return
     }
-    if (b.cooldown <= 0 && !this.rules.tilted && sweepCircle(x,y,dx,dy,WORM.x,WORM.y,.46)) {
+    if(b.cooldown<=0 && y<LEFT_ORBIT.y && b.y>=LEFT_ORBIT.y && Math.abs(lerp(x,b.x,(LEFT_ORBIT.y-y)/dy)-LEFT_ORBIT.x)<LEFT_ORBIT.half && b.vy>8 && Math.abs(b.vx)<b.vy*.58){
+      b.mode='leftOrbit'; b.t=0; b.duration=Math.max(.93,Math.min(1.63,2.07-b.vy*.038))
+      return
+    }
+    if(b.cooldown<=0 && !this.rules.tilted && !this.balls.some(q=>q.mode==='kickout') && sweepCircle(x,y,dx,dy,KICKOUT.x,KICKOUT.y,KICKOUT.r)){
+      b.mode='kickout';b.t=0;this.rules.hit('kick',KICKOUT.x,KICKOUT.y);return
+    }
+    if (b.cooldown <= 0 && !this.rules.tilted && !this.balls.some(q=>q.mode==='worm') && sweepCircle(x,y,dx,dy,WORM.x,WORM.y,WORM.r)) {
       b.mode = 'worm'; b.t = 0; this.rules.hit('worm',WORM.x,WORM.y); return
     }
     if (b.cooldown <= 0 && y > LANE_LINE && b.y <= LANE_LINE) {
       const i = LANES.findIndex(l=>Math.abs(b.x-l)<.58)
       if (i >= 0) { this.rules.hit('lane',b.x,LANE_LINE,i); b.cooldown = .55 }
     }
-    if (this.rules.kickback && b.x < -4.90 && b.y < 4.45 && b.vy < -1.2 && !this.rules.tilted) {
-      b.vx = 2.25; b.vy = 19.5; this.rules.hit('kickback',b.x,b.y)
+    if (y>OUTLANE_LINE && b.y<=OUTLANE_LINE && b.vy<-1.2 && !this.rules.tilted) {
+      for(const [index,{side,guides}] of LOWER.entries()){
+        if(!this.rules.kickbacks[index] || (b.x-guides[0].a.x)*side<RADIUS+.04)continue
+        b.vx=-side*2.35; b.vy=21
+        this.rules.hit('kickback',b.x,b.y,index)
+        break
+      }
     }
   }
   private pairs(previous: {x:number;y:number;free:boolean}[]) {
@@ -302,11 +347,11 @@ export class Pinball {
   }
   private manageDrains() {
     const wasMultiball = this.rules.multiball
-    const drained = this.balls.filter(b=>b.y < -.93)
+    const drained = this.balls.filter(b=>b.y < DRAIN_LINE)
     if (!drained.length) return
-    this.balls = this.balls.filter(b=>b.y >= -.93)
+    this.balls = this.balls.filter(b=>b.y >= DRAIN_LINE)
     if (this.rules.save > 0 && !this.rules.tilted) {
-      this.rules.emit('save','BALL SAVED')
+      this.rules.emit('save','保球生效')
       if (this.balls.length || this.spare || wasMultiball) {
         this.spare += drained.length; this.spareDelay = .34
       } else {

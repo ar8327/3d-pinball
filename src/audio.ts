@@ -2,7 +2,7 @@ import type { Cue, Event } from './rules'
 import { TRACKS } from './music'
 
 const note = (m:number)=>440*2**((m-69)/12)
-const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048}
+const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048,rubber:.048,fuel:.055,boost:.055}
 
 export class ArcadeAudio {
   private ctx?: AudioContext
@@ -158,6 +158,12 @@ export class ArcadeAudio {
       case 'sling': tone(197,72,.136,.20,'triangle',1500);noise(.10,.124,1430);break
       case 'spinner': tone(510,348,.056,.12,'triangle',2300,.06);noise(.043,.148,2840);break
       case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
+      case 'rubber': tone(212,112,.066,.115,'triangle',1220,.04);noise(.022,.056,1950);break
+      case 'fuel': chord([64,69,76],.25,.034,.106);break
+      case 'boost': chord([69,72,79],.20,.036,.120);break
+      case 'orbit': tone(208,1000,.49,.16,'sine',2440,.49);break
+      case 'kickCharge': tone(146,740,.46,.14,'triangle',1710,.42);tone(77,382,.41,.12,'sine',930,.2);break
+      case 'kickFire': tone(480,92,.24,.26,'triangle',2450,.34);noise(.118,.105,1650);break
       case 'lane': chord([69,76],.28,.033,.105);break
       case 'clear': chord([60,64,67,72]);break
       case 'skill': chord([64,67,71,76,79],.47,.06,.154);break

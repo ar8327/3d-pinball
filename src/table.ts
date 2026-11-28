@@ -1,29 +1,78 @@
 export type XY = { x: number; y: number }
-export const RADIUS = .27
+export const RADIUS = .19
 export const LOWER_CENTER = -.61
-export const BAT = { x: 2.335, y: 2.47, length: 1.95, radius: .19, rest: -.39, up: .55 }
+export const BAT = { x: 2.40, y: 2.47, length: 1.95, radius: .19, rest: -.39, up: .55 }
+export const POST_UP = 7
+export const GRAVITY_POST = { x:LOWER_CENTER, y:1.78, r:.27 }
+export const UPPER_BAT = { x:3.84, y:10.96, length:1.27, radius:.15, rest:-.56, up:.42 }
+export const BATS = [
+  {...BAT,x:LOWER_CENTER-BAT.x,dir:1,side:0},
+  {...BAT,x:LOWER_CENTER+BAT.x,dir:-1,side:1},
+  {...UPPER_BAT,dir:-1,side:1},
+] as const
+export const OUTLANE_LINE = 4.08
+export const DRAIN_LINE = .68
 export const PLUNGER = { x: 5.10, y: 1.34 }
 export const BUMPERS = [
-  { x: -2.65, y: 14.20, r: .72, color: '#55e6ff' },
-  { x: -.46, y: 15.48, r: .72, color: '#ffc071' },
-  { x: 1.73, y: 14.19, r: .72, color: '#f47bd0' },
-  { x: -.45, y: 12.45, r: .64, color: '#57e9ed' },
+  { x:-2.65, y:14.20, r:.72, color:'#df4140' },
+  { x:-.46, y:15.48, r:.72, color:'#eeac27' },
+  { x:1.73, y:14.19, r:.72, color:'#269fdb' },
+  { x:-.45, y:12.45, r:.64, color:'#287ccd' },
+  { x:3.32, y:13.55, r:.47, color:'#eec94b' },
 ]
 export const LANES = [-2.67, -1.14, .40]
-export const TARGETS = [-2.45, -1.63, -.81, .01].map((x, i) => ({ x, y: 10.18 + i * .19 }))
-export const WORM = { x: -4.29, y: 11.95 }
+const bank = (xs:number[],y:number,rise:number) => xs.map((x,i)=>({x,y:y+rise*i}))
+export const TARGET_BANKS = [
+  { kind:'shield', color:0xe14945, targets:bank([-2.45,-1.63,-.81,.01],10.18,.19) },
+  { kind:'fuel', color:0x3b9edf, targets:bank([2.06,2.86,3.66],17.19,-.14) },
+  { kind:'boost', color:0xf1b747, targets:bank([.43,1.17,1.91],9.10,-.13) },
+] as const
+export const TARGETS = TARGET_BANKS.flatMap(({kind,color,targets})=>targets.map((p,slot)=>({...p,kind,color,slot})))
+export const TARGET_FACE = {half:.23,rise:.037,r:.066}
+export const WORM = { x:-4.29, y:11.95, r:.46 }
+export const KICKOUT = { x:1.00, y:12.29, r:.44 }
+export const LEFT_ORBIT = { x:-5.11, y:8.15, half:.31, width:1.00, gateY:14.62 }
+export const HUB = { x:-.69, y:6.52 }
+export const INSERTS = {
+  attack:{x:-.51,y:11.45,az:0},
+  warp:{x:2.76,y:7.08,az:0},
+  orbit:{x:-5.27,y:7.69,az:0},
+  worm:{x:-3.93,y:10.92,az:-.25},
+  shield:{x:-1.85,y:9.61,az:0},
+  fuel:{x:2.65,y:16.37,az:.47},
+  boost:{x:1.04,y:8.20,az:0},
+  kick:{x:KICKOUT.x,y:KICKOUT.y-.88,az:0},
+} as const
+export type Insert = keyof typeof INSERTS
+
+// Three tangential segments: edge run, top arc, then a return through lane 01.
+export function leftOrbitAt(t:number) {
+  if(t<.53) return {x:LEFT_ORBIT.x,y:LEFT_ORBIT.y+(17.54-LEFT_ORBIT.y)*t/.53}
+  const s=Math.min(1,(t-.53)/.47), u=1-s
+  return {
+    x:u**3*LEFT_ORBIT.x+3*u*u*s*LEFT_ORBIT.x+3*u*s*s*LANES[0]+s**3*LANES[0],
+    y:u**3*17.54+3*u*u*s*20.08+3*u*s*s*19.41+s**3*18.99,
+  }
+}
 export const EXTRA_BALL_FEEDS = [
-  { x: -4.45, y: 15.55, vx: 4.6, vy: -10.1 },
+  { x: -4.15, y: 15.64, vx: 4.6, vy: -10.1 },
   { x: 3.23, y: 14.48, vx: -3.2, vy: -10.8 },
-  { x: 1.93, y: 17.10, vx: 2.2, vy: -8.1 },
+  { x: 1.67, y: 18.12, vx: 2.2, vy: -8.1 },
 ] as const
 export const SPINNER = { x: 2.98, y: 10.05 }
 export const RAMP_MOUTH = { x: 2.80, y: 7.94 }
 export const RAMP_END = { x: -4.03, y: 3.91 }
+export const RAMP_ENTRY_HALF = .81
+export const POSTS = [
+  ...[-1,1].map(d=>({x:RAMP_MOUTH.x+d*1.05,y:RAMP_MOUTH.y,r:.16})),
+  ...[-3.40,-1.91,-.37,1.15].map((x,i)=>({x,y:[16.45,16.75,16.94,16.72][i],r:.14})),
+  {x:-3.56,y:6.66,r:.17}, {x:2.34,y:6.66,r:.17},
+  {x:-3.28,y:11.47,r:.16},
+]
 export const RAMP_POINTS = [
   [RAMP_MOUTH.x, RAMP_MOUTH.y, 0], [3.00, 10.55, .69], [3.24, 12.56, 1.43], [3.08, 13.57, 1.81],
-  [2.38, 14.02, 1.93], [.67, 14.18, 2.01], [-1.23, 14.16, 2.00], [-3.12, 13.99, 1.98],
-  [-4.31, 13.39, 1.96], [-4.60, 11.58, 1.82], [-4.56, 8.36, 1.47], [-4.42, 6.29, 1.06],
+  [2.38, 13.70, 1.93], [.67, 13.88, 2.01], [-1.23, 13.91, 2.00], [-3.12, 13.80, 1.98],
+  [-4.69, 13.33, 1.96], [-4.92, 11.58, 1.82], [-4.72, 8.36, 1.47], [-4.42, 6.29, 1.06],
   [RAMP_END.x, RAMP_END.y, 0],
 ] as const
 
@@ -71,18 +120,25 @@ export function shooterAt(t:number,lane:number) {
     y:u*u*u*SHOOTER_ARC_START+3*u*u*t*19.75+3*u*t*t*19.46+t*t*t*SHOOTER_ARC_END,
   }
 }
+export const LEFT_WALL = rail(-5.70,.05,-5.70,17.86)
+export const OUTLANE_RIGHT_WALL = rail(4.48,.78,4.48,14.40,.09)
+export const ROLLOVER_DIVIDERS = [
+  rail(-3.40,16.45,-3.40,18.54,.10), rail(-1.91,16.75,-1.91,18.78,.11),
+  rail(-.37,16.94,-.37,18.79,.11), rail(1.15,16.72,1.15,18.59,.11),
+]
+export const ORBIT_GATE = rail(-5.56,LEFT_ORBIT.gateY,-4.66,LEFT_ORBIT.gateY,.065)
+export const ORBIT_GUIDES = [
+  rail(-4.58,8.68,-4.58,9.76,.082),
+  rail(-4.59,13.42,-4.59,15.26,.082),
+]
 export const RAILS = [
   // Outline; roof corners are true circular arcs.
-  rail(-5.70, .05, -5.70, 17.86), rail(-3.83, 19.73, 3.83, 19.73), rail(5.70, 17.86, 5.70, .05),
+  LEFT_WALL, rail(-3.83, 19.73, 3.83, 19.73), rail(5.70, 17.86, 5.70, .05),
   rail(-5.70, .05, -1.48, -.58), rail(5.70, .05, 1.48, -.58),
   // Shooter lane; the shooter mode may pass its closed return gate.
-  rail(4.48, .78, 4.48, 14.40, .09), rail(4.48, .78, 5.70, .78), rail(4.48, 14.4, 4.60, 16.72), SHOOTER_GATE,
+  OUTLANE_RIGHT_WALL, rail(4.48, .78, 5.70, .78), rail(4.48, 14.4, 4.60, 16.72), SHOOTER_GATE,
   // Upper rollover lane dividers.
-  rail(-3.40, 16.45, -3.40, 18.54, .10), rail(-1.91, 16.75, -1.91, 18.78, .11),
-  rail(-.37, 16.94, -.37, 18.79, .11), rail(1.15, 16.72, 1.15, 18.59, .11),
-  // Mid-field static posts and orbit guides.
-  rail(-5.64, 15.3, -4.92, 16.93), rail(-4.33, 13.71, -4.33, 14.11, .13),
-  rail(1.40, 12.87, 1.65, 12.55, .105),
+  ...ROLLOVER_DIVIDERS, ...ORBIT_GUIDES,
   // Mirrored around the usable playfield, not around the cabinet and shooter chute.
   ...LOWER.flatMap(({guides,slingRails,outWall})=>[...guides,...slingRails,outWall]),
 ]
@@ -93,8 +149,8 @@ export const ARCS = [
 export const RANKS = ['见习生', '少尉', '中尉', '上尉', '舰长', '舰队司令']
 export const MULTIPLIERS = [1, 2, 3, 5, 8, 10]
 export const MISSIONS = [
-  { title: '陨石清扫', code: 'ASTEROID SWEEP', hint: '命中星云缓冲器 6 次', event: 'bumper', total: 6, award: 9000 },
-  { title: '曲速充能', code: 'WARP CHARGE', hint: '完成曲速斜坡或转动旋转门', event: 'warp', total: 5, award: 15000 },
-  { title: '护盾超载', code: 'SHIELD OVERLOAD', hint: '击落 4 个目标靶', event: 'drop', total: 4, award: 24000 },
-  { title: '黑洞决战', code: 'BLACK HOLE', hint: '进入虫洞或赢得多球大奖', event: 'hyperspace', total: 3, award: 40000 },
+  { title: '陨石清扫', code: 'ASTEROID SWEEP', hint: '打黄色箭头指向的攻击缓冲器', event: 'bumper', total: 6, award: 9000 },
+  { title: '曲速充能', code: 'WARP CHARGE', hint: '打黄色箭头指向的曲速斜坡或左环道', event: 'warp', total: 3, award: 15000 },
+  { title: '护盾超载', code: 'SHIELD OVERLOAD', hint: '扫清黄色箭头前的四个护盾落靶', event: 'drop', total: 4, award: 24000 },
+  { title: '黑洞决战', code: 'BLACK HOLE', hint: '先入虫洞开多球，再打曲速斜坡赢取大奖', event: 'hyperspace', total: 3, award: 40000 },
 ] as const

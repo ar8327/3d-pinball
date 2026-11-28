@@ -45,8 +45,8 @@ try {
   const page = await attach(context)
   const noFocus = () => page.evaluate(()=>document.activeElement === document.body)
   const state = () => page.evaluate(() => window.__pinballDebug.snapshot())
-  const wait = async fn => {
-    try { await page.waitForFunction(fn, undefined, { timeout: 30000, polling: 80 }) }
+  const wait = async (fn,arg) => {
+    try { await page.waitForFunction(fn, arg, { timeout: 30000, polling: 80 }) }
     catch (error) { console.error('页面状态:', await state(), '浏览器报错:', errors); throw error }
   }
   const screen = async filename => {
@@ -62,7 +62,16 @@ try {
   const initial = await state()
   assert.equal(initial.camera, 0)
   assert(initial.perspective && initial.pixelRatio <= 1.75 && initial.shadowSize===1024)
-  assert.equal(await page.locator('#camera-name').textContent(), '街机俯角')
+  assert.match(await page.locator('#camera-btn').getAttribute('title'), /街机俯角/)
+  assert(!initial.bloom)
+  assert.equal(initial.game.angles.length, 3)
+  assert.deepEqual(Object.entries(initial.game.lamps).filter(([,lamp])=>lamp!=='off'), [['attack','gold']])
+  const cabinet=await page.locator('.cabinet').boundingBox()
+  const backbox=await page.locator('.backbox').boundingBox()
+  assert(backbox.width>=260&&backbox.width<=300&&cabinet.height===914)
+  assert(await page.evaluate(()=>document.documentElement.scrollHeight===innerHeight))
+  assert.equal(await page.locator('#theater [class*=reticle], .mast, .deckbar, .deckcontrols').count(),0)
+  assert(!await page.locator('#settings').isVisible())
   assert.equal(initial.game.balls[0].mode, 'ready')
   const crop = await page.locator('#table-view canvas').boundingBox()
   const sample = await screen('01-initial.png')
@@ -82,11 +91,27 @@ try {
     return { lit, colors: hues.size }
   }, { b64: sample.toString('base64'), crop })
   assert(painted.lit > 140 && painted.colors > 125, `WebGL 画面为空或过暗：${JSON.stringify(painted)}`)
+  await page.locator('#settings-toggle').click()
+  assert(await page.getByRole('heading', { name:'设置与榜单' }).isVisible())
   await page.locator('#quality').focus()
   await page.locator('#quality').selectOption('0')
   assert(await noFocus())
-  const standard = await state()
-  assert(standard.pixelRatio<=1.25 && standard.shadowSize===512)
+  const standard=await state()
+  assert(standard.pixelRatio<=1.25&&standard.shadowSize===512)
+  const slider=page.locator('#sfx')
+  await slider.focus()
+  await slider.fill('45')
+  assert(await noFocus())
+  const drag=await slider.boundingBox()
+  await page.mouse.move(drag.x+drag.width*.45,drag.y+drag.height*.5)
+  await page.mouse.down()
+  await page.mouse.move(drag.x+drag.width*.29,drag.y+drag.height*.5,{steps:5})
+  await page.mouse.up()
+  assert(Number(await slider.inputValue())<42&&await noFocus())
+  await page.locator('#track').selectOption('1')
+  assert(await noFocus())
+  await page.getByRole('button',{name:'关闭设置'}).click()
+  assert(!await page.locator('#settings').isVisible())
   await page.keyboard.press('z')
   await wait(() => {
     const s=window.__pinballDebug.snapshot()
@@ -95,70 +120,99 @@ try {
   await page.keyboard.press('d')
   await wait(() => window.__pinballDebug.snapshot().game.skillLane===1)
   await page.keyboard.down('Space')
-  await wait(() => window.__pinballDebug.snapshot().game.charge > .39 && document.querySelector('#launch-label')?.textContent.includes('蓄力'))
+  await wait(() => window.__pinballDebug.snapshot().game.charge>.38)
   await page.keyboard.up('Space')
-  await wait(() => window.__pinballDebug.snapshot().game.launches === 1 && window.__pinballDebug.snapshot().game.score > 0)
+  await wait(() => window.__pinballDebug.snapshot().game.launches===1 && window.__pinballDebug.snapshot().game.score>=8150)
   await page.keyboard.down('z')
   await page.keyboard.down('d')
-  await wait(() => window.__pinballDebug.snapshot().game.angles.every(n => n > .15))
-  const playing = await state()
-  assert(playing.game.score >= 8150)
-  assert.equal(playing.audio.state, 'running')
-  assert(playing.audio.steps > 0)
-  assert.notEqual(await page.locator('#score').textContent(), '000,000')
-  await screen('02-gameplay.png')
+  await wait(() => window.__pinballDebug.snapshot().game.angles.every(n=>n>.15))
+  const playing=await state()
+  assert(playing.audio.steps>0 && playing.audio.track===1)
+  assert.notEqual(await page.locator('#score').textContent(),'000,000')
   await page.keyboard.up('z')
   await page.keyboard.up('d')
+  await wait(()=>window.__pinballDebug.snapshot().game.angles[2]<-.53)
 
+  // Seed a descending feed, then hit it using the real keyboard, solver and mission scoring.
+  const baseline=await page.evaluate(()=>{
+    const api=window.__pinballDebug
+    api.holdFrame(true);api.upperSetup()
+    const g=api.snapshot().game
+    return {mission:g.mission,progress:g.progress,score:g.score}
+  })
+  await page.keyboard.down('d')
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(false))
+  await wait(before=>{
+    const api=window.__pinballDebug,g=api.snapshot().game
+    if(g.score<=before.score||g.mission===before.mission&&g.progress<=before.progress)return false
+    api.holdFrame(true)
+    return true
+  },baseline)
+  const upper=await state()
+  assert(upper.game.angles[2]>.15 && upper.game.flips[1]>playing.game.flips[1])
+  await screen('02-gameplay.png')
+  await page.keyboard.up('d')
   await page.keyboard.press('c')
-  await wait(() => window.__pinballDebug.snapshot().camera === 1)
-  assert(await page.getByText('经典全景', { exact: true }).isVisible())
+  await wait(()=>window.__pinballDebug.snapshot().camera===1)
+  assert.match(await page.locator('#camera-btn').getAttribute('title'),/经典全景/)
   await page.locator('#camera-btn').click()
   assert(await noFocus())
-  await wait(() => window.__pinballDebug.snapshot().camera === 2)
-  assert(await page.getByText('动感追球', { exact: true }).isVisible())
-  await page.locator('#bloom').uncheck()
-  assert(await noFocus())
+  await wait(()=>window.__pinballDebug.snapshot().camera===2)
+  assert.match(await page.locator('#camera-btn').getAttribute('title'),/动感追球/)
+  await page.locator('#settings-toggle').click()
   await page.locator('#quality').selectOption('2')
-  await wait(() => {
+  assert(await noFocus())
+  await page.getByRole('button',{name:'关闭设置'}).click()
+  await wait(()=>{
     const s=window.__pinballDebug.snapshot()
-    return s.quality === 2 && s.pixelRatio === 2 && s.shadowSize===2048 && s.bloom === false && !s.cameraMoving
+    return s.quality===2&&s.pixelRatio===2&&s.shadowSize===2048&&!s.bloom&&!s.cameraMoving
   })
   await screen('03-angled-3d.png')
+  await page.locator('#settings-toggle').click()
   await page.locator('#quality').selectOption('0')
   await page.locator('#bloom').check()
+  assert(await noFocus())
+  await page.getByRole('button',{name:'关闭设置'}).click()
   await page.keyboard.press('c')
-  await wait(() => {
+  await wait(()=>{
     const s=window.__pinballDebug.snapshot()
-    return s.camera===0&&!s.cameraMoving
+    return s.camera===0&&s.bloom&&!s.cameraMoving
   })
   await page.keyboard.press('p')
-  await wait(() => window.__pinballDebug.snapshot().game.paused)
-  await page.getByRole('button', { name: '恢复飞行' }).click()
-  await wait(() => !window.__pinballDebug.snapshot().game.paused)
+  await wait(()=>window.__pinballDebug.snapshot().game.paused)
+  await page.getByRole('button',{name:'继续'}).click()
+  await wait(()=>!window.__pinballDebug.snapshot().game.paused)
   await page.keyboard.press('m')
-  assert.equal(await page.locator('#mute').getAttribute('aria-pressed'), 'true')
-  await page.locator('#track').selectOption('1')
-  await page.locator('#sfx').focus()
-  await page.locator('#sfx').fill('45')
-  assert(await noFocus())
-  await wait(() => window.__pinballDebug.snapshot().audio.track===1)
+  assert.equal(await page.locator('#mute').getAttribute('aria-pressed'),'true')
+  await page.keyboard.press('m')
 
-  await page.evaluate(() => window.__pinballDebug.multiball())
-  await wait(() => {
-    const x=window.__pinballDebug.snapshot().game
-    return x.multiball && x.balls.length === 3 && x.jackpot > 0 && x.balls.some(b=>b.z>.36) && window.__pinballDebug.snapshot().audio.intense
+  const ballBefore=(await state()).game.ball
+  assert(ballBefore<3)
+  await page.evaluate(()=>{window.__pinballDebug.centerDrain();window.__pinballDebug.holdFrame(false)})
+  await wait(()=>window.__pinballDebug.snapshot().game.balls[0].mode==='ready')
+  assert.equal((await state()).game.ball,ballBefore+1)
+  await page.evaluate(()=>window.__pinballDebug.multiball())
+  await wait(()=>{
+    const s=window.__pinballDebug.snapshot(), g=s.game
+    if(g.multiball&&g.balls.length===3&&g.jackpot>0&&g.balls.some(b=>b.z>.45)&&s.audio.intense){
+      window.__pinballDebug.holdFrame(true)
+      return g.lamps.warp==='gold'
+    }
+    return false
   })
-  const multi = await state()
-  assert.match(await page.locator('#signal-text').textContent(), /MULTIBALL|JACKPOT/)
+  const multi=await state()
+  assert.match(await page.locator('#lock-status').textContent(), /三球/)
   await screen('04-multiball.png')
-  assert(Number(await page.evaluate(() => JSON.parse(localStorage.getItem('cadet:best')))) >= multi.game.score)
-  await page.evaluate(()=>window.__pinballDebug.endGame())
-  await wait(() => window.__pinballDebug.snapshot().game.over && !document.querySelector('#splash').hidden)
+  await page.evaluate(()=>{window.__pinballDebug.holdFrame(false);window.__pinballDebug.endGame()})
+  await wait(()=>window.__pinballDebug.snapshot().game.over&&!document.querySelector('#table-message').hidden)
+  assert(Number(await page.evaluate(()=>JSON.parse(localStorage.getItem('cadet:best'))))>=multi.game.score)
+  await page.locator('#settings-toggle').click()
+  assert.match(await page.locator('#leaderboard').textContent(), /[0-9]/)
+  await page.keyboard.press('Escape')
   await page.keyboard.down('Space')
-  await wait(() => {
+  await wait(()=>{
     const g=window.__pinballDebug.snapshot().game
-    return g.started && !g.over && !g.charging
+    return g.started&&!g.over&&!g.charging
   })
   await page.keyboard.up('Space')
   assert.equal((await state()).game.launches,0)
@@ -179,6 +233,7 @@ try {
   await touch(phone.locator('#pad-left'), 110)
   await touch(phone.locator('#pad-right'), 110)
   await touch(phone.locator('#launch'), 520)
+  assert(await phone.evaluate(()=>document.documentElement.scrollHeight===innerHeight))
   await phone.waitForFunction(() => {
     const g=window.__pinballDebug.snapshot().game
     return g.started && g.launches === 1 && g.flips.every(n=>n>0)
@@ -187,7 +242,7 @@ try {
   assert.equal(await phone.evaluate(()=>typeof window.__pinballDebug), 'undefined')
   assert.deepEqual(errors, [])
   assert.deepEqual(foreign, [])
-  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
+  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))
 } finally {
