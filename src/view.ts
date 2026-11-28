@@ -8,9 +8,9 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { PALETTE, stationArtwork, SURFACE } from './art'
 import type { Pinball } from './physics'
 import type { Event, Lamp } from './rules'
-import { ARCS, BATS, BUMPERS, GRAVITY_POST, HUB, INSERTS, KICKOUT, LANES, LOWER, LOWER_CENTER,
+import { ARCS, BATS, BUMPERS, GRAVITY_POST, CORE, HUB, INSERTS, SCOOP, LANES, LOWER, LOWER_CENTER,
   LEFT_ORBIT, ORBIT_GATE, PLUNGER, POSTS, RADIUS, RAILS, SHOOTER_GATE, SPINNER,
-  targetFace, TARGET_FACE, TARGETS, WORMS, WORM_COLORS, WELL, FUEL_PASSAGE, LOCK_VAULT, DIVERTER_T, rampAt } from './table'
+  targetFace, TARGET_FACE, TARGETS, WELL, EXTRA_BALL_FEEDS, rampAt } from './table'
 import type { Insert } from './table'
 
 const v = (x: number,y: number,h=0) => new T.Vector3(x,h,-y)
@@ -56,21 +56,21 @@ export class TableView {
   private readonly slings: Flash[] = []
   private readonly missionSegments: T.Mesh<T.BoxGeometry,T.MeshStandardMaterial>[] = []
   private readonly rankLights:T.MeshStandardMaterial[]=[]
-  private readonly fuelLights:T.MeshStandardMaterial[]=[]
-  private readonly hyperLights:T.MeshStandardMaterial[]=[]
   private readonly inserts=new Map<Insert,T.MeshStandardMaterial>()
   private readonly post=new T.Group()
-  private readonly postLamp=lightMat(PALETTE.red,0)
-  private readonly kickLamp=lightMat(PALETTE.amber,.12)
+  private readonly postLamp=lightMat(PALETTE.cyan,0)
   private readonly orbitGate=new T.Group()
   private readonly kickbacks:T.MeshStandardMaterial[]=[]
+  private readonly shieldBeams:T.Mesh[]=[]
+  private readonly reviveSegments:T.MeshStandardMaterial[]=[]
   private readonly rampLamps: Flash[] = []
-  private readonly wormRings: T.Group[] = []
-  private readonly passageLights:T.MeshStandardMaterial[]=[]
+  private readonly scoopRings: T.Group[] = []
+  private readonly core=new T.Group()
+  private readonly coreRing=new T.Group()
+  private readonly coreLamp=lightMat(PALETTE.amber,.32)
+  private readonly reviveRing=new T.Group()
+  private reviveWave=0
   private readonly well=new T.Group()
-  private readonly diverter=new T.Group()
-  private readonly diverterLamp=lightMat(PALETTE.cyan,.1)
-  private readonly lockLamp=lightMat(PALETTE.cyan,.1)
   private readonly spinner = new T.Group()
   private readonly spring = new T.Group()
   private readonly shooterGate = new T.Group()
@@ -149,7 +149,7 @@ export class TableView {
     this.buildMechanisms()
     this.buildRamp()
     this.buildInstruments()
-    for(const root of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.diverter,...this.wormRings])root.traverse(o=>o.castShadow=false)
+    for(const root of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.coreRing,this.reviveRing,...this.scoopRings])root.traverse(o=>o.castShadow=false)
     this.batchStaticMeshes()
     this.sparkData.setAttribute('position',new T.BufferAttribute(this.sparkPos,3).setUsage(T.DynamicDrawUsage))
     this.sparkData.setAttribute('color',new T.BufferAttribute(this.sparkColor,3).setUsage(T.DynamicDrawUsage))
@@ -358,58 +358,76 @@ export class TableView {
     TARGETS.forEach((p,i)=>{
       const paint=p.color
       const panel=new T.Group(), f=this.flash(paint,p.x,p.y,.7,.14,true)
-      panel.position.copy(v(p.x,p.y,.31)); panel.rotation.y=Math.atan2(p.rise,TARGET_FACE.half);this.stage.add(panel)
-      this.box(p.x,p.y,.020,.59,.28,.051,this.dark)
-      this.box(0,0,0,.51,.168,.57,this.dark,panel)
-      this.box(0,-.101,.025,.43,.045,.41,f.material,panel,false)
+      panel.position.copy(v(p.x,p.y,.31)); panel.rotation.y=p.angle;this.stage.add(panel)
+      const socket=this.box(p.x,p.y,.020,p.half*2+.12,.28,.051,this.dark);socket.rotation.y=p.angle
+      this.box(0,0,0,p.half*2,.168,.57,this.dark,panel)
+      this.box(0,-.101,.025,p.half*2-.06,.045,.41,f.material,panel,false)
       this.box(0,-.129,.045,.23,.013,.041,mat(0xe5e5de,.15,.49),panel,false)
-      if(p.kind==='fuel')this.box(0,-.131,.045,.042,.014,.23,this.chrome,panel,false)
-      if(p.kind==='boost')this.box(0,-.131,-.059,.23,.014,.038,this.chrome,panel,false)
       this.targets.push(panel); this.targetFlashes.push(f)
     })
-    for(const kind of ['fuel','boost']){
-      const targets=TARGETS.filter(p=>p.kind===kind)
-      const a=targetFace(targets[0]).a,b=targetFace(targets.at(-1)!).b
-      this.rod(v(a.x,a.y,.23),v(b.x,b.y,.23),TARGET_FACE.r,this.steel)
-    }
     POSTS.forEach(p=>{
       this.disc(p.x,p.y,.12,p.r,.21,bumperRubber)
       this.torus(p.x,p.y,.153,p.r-.036,.038,bumperRubber)
       this.disc(p.x,p.y,.249,p.r*.68,.097,this.chrome)
     })
-    WORMS.forEach((p,index)=>{
+    ;[SCOOP].forEach(p=>{
       this.disc(p.x,p.y,.019,p.r+.1,.042,mat(0x090f1a,.24,.52)).castShadow=false
       const root=new T.Group();root.position.copy(v(p.x,p.y));this.stage.add(root)
       for(let i=0;i<3;i++){
-        const ring=this.torus(0,0,.045+i*.05,p.r*(.45+i*.24),.019,lightMat(WORM_COLORS[index],.5),root)
+        const ring=this.torus(0,0,.045+i*.05,p.r*(.45+i*.24),.019,lightMat(PALETTE.cyan,.5),root)
         ring.rotation.y=i*.14
       }
       for(let i=0;i<3;i++){
         const a=i*Math.PI*2/3
-        this.disc(Math.cos(a)*p.r,Math.sin(a)*p.r,.16,.045,.033,lightMat(WORM_COLORS[index],1),root)
+        this.disc(Math.cos(a)*p.r,Math.sin(a)*p.r,.16,.045,.033,lightMat(PALETTE.cyan,1),root)
       }
-      this.wormRings.push(root)
+      this.scoopRings.push(root)
       this.torus(p.x,p.y,.078,p.r+.08,.035,this.chrome)
     })
-    FUEL_PASSAGE.forEach(p=>{
-      const m=lightMat(0xb3de76,.2);this.passageLights.push(m)
-      this.disc(p.x,p.y,.03,.10,.04,m)
-    })
-    // Lock chamber and the separate diagonal energy chute are real, identifiable outlets.
-    this.disc(LOCK_VAULT.x,LOCK_VAULT.y,.035,.36,.06,this.dark)
-    this.torus(LOCK_VAULT.x,LOCK_VAULT.y,.1,.34,.045,this.lockLamp)
-    for(const side of [-1,1])this.rod(v(KICKOUT.x+side*.40,KICKOUT.y,.10),v(KICKOUT.x-.75+side*.40,KICKOUT.y-1.35,.10),.034,this.chrome,this.stage,false)
+    // Flush launch socket: every extra ball has a visible physical origin.
+    const outlet=EXTRA_BALL_FEEDS[0]
+    this.disc(outlet.x,outlet.y,.015,.31,.035,this.dark)
+    this.torus(outlet.x,outlet.y,.036,.29,.025,this.chrome)
+    this.torus(outlet.x,outlet.y,.042,.235,.012,lightMat(PALETTE.amber,.55))
+    // A solid machined reactor is the single central bash toy.
+    this.core.position.copy(v(CORE.x,CORE.y));this.stage.add(this.core)
+    this.disc(0,0,.16,.73,.30,this.steel,this.core)
+    this.disc(0,0,.49,CORE.r,.64,this.dark,this.core)
+    this.torus(0,0,.24,.64,.045,this.chrome,this.core)
+    this.torus(0,0,.70,.55,.055,this.coreLamp,this.core)
+    this.disc(0,0,.78,.39,.10,this.coreLamp,this.core)
+    this.disc(0,0,.86,.22,.07,this.chrome,this.core)
+    for(let i=0;i<8;i++){
+      const a=i*Math.PI/4,x=Math.cos(a)*.55,y=Math.sin(a)*.55
+      this.rod(v(x,y,.25),v(x,y,.68),.035,this.chrome,this.core)
+    }
+    this.coreRing.position.copy(v(CORE.x,CORE.y,.82));this.stage.add(this.coreRing)
+    this.torus(0,0,0,.66,.025,this.chrome,this.coreRing)
+    for(let i=0;i<3;i++){
+      const a=i*Math.PI*2/3
+      this.box(Math.cos(a)*.67,Math.sin(a)*.67,.025,.14,.14,.06,this.coreLamp,this.coreRing,false)
+    }
+    // Flush emergency-core lens with four readable charge segments.
+    this.disc(LOWER_CENTER,1.05,.018,.31,.035,this.steel)
+    this.torus(LOWER_CENTER,1.05,.042,.285,.018,this.chrome)
+    this.disc(LOWER_CENTER,1.05,.044,.18,.035,new T.MeshPhysicalMaterial({color:0x153d48,metalness:.12,roughness:.16,clearcoat:1}))
+    for(let i=0;i<4;i++){
+      const m=lightMat(i%2?PALETTE.amber:PALETTE.cyan,0)
+      const segment=this.mesh(new T.TorusGeometry(.235,.017,8,20,Math.PI*.43),m,LOWER_CENTER,1.05,.054,this.stage,false)
+      segment.rotation.set(-Math.PI/2,0,i*Math.PI/2+.06)
+      this.reviveSegments.push(m)
+    }
+    this.reviveRing.position.copy(v(LOWER_CENTER,3.5,.05));this.stage.add(this.reviveRing)
+    this.torus(0,0,0,1,.028,lightMat(PALETTE.cyan,2),this.reviveRing)
+    this.torus(0,0,.015,.84,.016,lightMat(PALETTE.amber,1.6),this.reviveRing)
     this.well.position.copy(v(WELL.x,WELL.y));this.stage.add(this.well)
     for(let j=0;j<3;j++){
       const points=Array.from({length:64},(_,i)=>{
-        const t=i/63,a=t*Math.PI*3+j*Math.PI*2/3,r=.18+t*1.3
+        const t=i/63,a=t*Math.PI*3+j*Math.PI*2/3,r=.82+t*1.6
         return v(Math.cos(a)*r,Math.sin(a)*r,.03+(1-t)*.35)
       })
-      this.mesh(new T.TubeGeometry(new T.CatmullRomCurve3(points),96,.018,6,false),lightMat(j===0?0x4ce5fb:0x8878ed,1.2),0,0,0,this.well,false)
+      this.mesh(new T.TubeGeometry(new T.CatmullRomCurve3(points),96,.018,6,false),lightMat(j===0?PALETTE.cyan:PALETTE.amber,1.2),0,0,0,this.well,false)
     }
-    this.disc(KICKOUT.x,KICKOUT.y,.023,.53,.045,this.dark).castShadow=false
-    this.torus(KICKOUT.x,KICKOUT.y,.064,.48,.037,this.chrome)
-    this.torus(KICKOUT.x,KICKOUT.y,.043,.34,.041,this.kickLamp)
     this.disc(GRAVITY_POST.x,GRAVITY_POST.y,.017,.34,.033,this.dark).castShadow=false
     this.torus(GRAVITY_POST.x,GRAVITY_POST.y,.031,.29,.020,this.railCore)
     this.post.position.copy(v(GRAVITY_POST.x,GRAVITY_POST.y,-.23));this.stage.add(this.post)
@@ -423,17 +441,22 @@ export class TableView {
     for(const {side:sign,sling} of LOWER) {
       this.disc(spin.x+sign*.65,spin.y,.46,.09,.92,this.chrome)
       const x=(sling[0].x+sling[1].x+sling[2].x)/3
-      const f=this.flash(sign===-1?PALETTE.red:PALETTE.blue,x,5.72,.72,.12,true)
+      const f=this.flash(PALETTE.cyan,x,5.72,.72,.12,true)
       const points=sling.map(p=>[T.MathUtils.lerp(p.x,x,.08),T.MathUtils.lerp(p.y,5.6,.08)])
       const shape=new T.Shape();points.forEach(([a,b],i)=>i?shape.lineTo(a,b):shape.moveTo(a,b))
       shape.closePath()
       const geo=new T.ExtrudeGeometry(shape,{depth:.09,bevelEnabled:true,bevelSegments:2,bevelSize:.043,bevelThickness:.05})
-      const panel=this.mesh(geo,new T.MeshPhysicalMaterial({color:sign<0?0x641d19:0x143756,metalness:.03,roughness:.33,clearcoat:.8}),0,0,.30);panel.rotation.x=-Math.PI/2
+      const panel=this.mesh(geo,new T.MeshPhysicalMaterial({color:0x173a41,metalness:.03,roughness:.33,clearcoat:.8}),0,0,.30);panel.rotation.x=-Math.PI/2
       this.rod(v(points[0][0],points[0][1],.48),v(points[1][0],points[1][1],.48),.052,f.material,this.stage,false)
       this.disc(x,5.68,.49,.12,.057,f.material)
       this.slings.push(f)
-      const outX=LOWER_CENTER+sign*4.55, m=lightMat(0xfd4d36,0)
-      this.box(outX,4.8,.034,.29,.094,.041,m,this.stage,false)
+      const outX=LOWER_CENTER+sign*4.55, m=lightMat(PALETTE.cyan,0)
+      m.transparent=true;m.opacity=.82;m.depthWrite=false
+      for(const dx of [-.43,.43]){
+        this.disc(outX+dx,4.12,.10,.045,.18,this.chrome)
+        this.disc(outX+dx,4.12,.20,.032,.035,m)
+      }
+      this.shieldBeams.push(this.box(outX,4.12,.16,.82,.018,.07,m,this.stage,false))
       this.kickbacks.push(m)
     }
     BATS.forEach(({x,y,dir,length,radius},i)=>{
@@ -474,7 +497,7 @@ export class TableView {
       inset.scale.setScalar(.83);inset.rotation.copy(body.rotation)
       this.inserts.set(key,glass)
     }
-    for(let i=0;i<6;i++){
+    for(let i=0;i<4;i++){
       const m=lightMat(0x323631,0), item=this.box(HUB.x,HUB.y,.025,.40,.135,.040,m,this.stage,false)
       this.missionSegments.push(item as T.Mesh<T.BoxGeometry,T.MeshStandardMaterial>)
     }
@@ -482,23 +505,9 @@ export class TableView {
       const m=lightMat(0x323631,0);this.rankLights.push(m)
       this.box(HUB.x+(i-3.5)*.17,HUB.y-.73,.027,.115,.087,.043,m,this.stage,false)
     }
-    for(let i=0;i<5;i++){
-      const fuel=lightMat(0x344034,0), hyper=lightMat(0x3a3b33,0)
-      this.fuelLights.push(fuel);this.hyperLights.push(hyper)
-      this.box(HUB.x+(i-2)*.30,4.89,.028,.232,.134,.043,fuel,this.stage,false)
-      this.disc(KICKOUT.x+(i-2)*.205,KICKOUT.y+.76,.027,.067,.047,hyper)
-    }
   }
 
   private buildRamp() {
-    const gate=rampAt(DIVERTER_T)
-    this.diverter.position.copy(v(gate.x,gate.y,gate.z+.17));this.stage.add(this.diverter)
-    this.box(0,0,0,.92,.10,.20,this.chrome,this.diverter,false)
-    this.box(0,-.07,.12,.75,.06,.045,this.diverterLamp,this.diverter,false)
-    // A short spur joins the lock chamber; the gate changes which rail the ball follows.
-    for(const side of [-1,1]){
-      this.rod(v(gate.x,gate.y+side*.24,gate.z+.04),v(LOCK_VAULT.x,LOCK_VAULT.y+side*.24,.10),.043,this.chrome)
-    }
     const n=126
     const rails:[T.Vector3[],T.Vector3[],T.Vector3[],T.Vector3[]]=[[],[],[],[]]
     const edges = (t:number) => {
@@ -508,26 +517,26 @@ export class TableView {
     }
     for(let i=0;i<=n;i++) {
       const t=i/n, {p,x,y}=edges(t), flare=Math.max(0,1-t/.095)
-      ;[-.27,.27,-.47-flare*.42,.47+flare*.42].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
+      ;[-.14,.14,-.22-flare*.46,.22+flare*.46].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
     }
     rails.forEach((r,i)=>this.tube(r,i<2?.039:.027,this.chrome,false,196))
     for(let i=0;i<=28;i++) {
       const {p,x,y}=edges(i/28)
-      this.rod(v(p.x-x*.49,p.y-y*.49,p.z+.037),v(p.x+x*.49,p.y+y*.49,p.z+.037),.043,this.steel)
+      this.rod(v(p.x-x*.24,p.y-y*.24,p.z+.037),v(p.x+x*.24,p.y+y*.24,p.z+.037),.043,this.steel)
       if(i%3===0) for(const d of [-1,1]) {
-        this.rod(v(p.x+x*d*.44,p.y+y*d*.44,p.z+.018),v(p.x+x*d*.47,p.y+y*d*.47,p.z+.38),.033,this.chrome)
+        this.rod(v(p.x+x*d*.23,p.y+y*d*.23,p.z+.018),v(p.x+x*d*.24,p.y+y*d*.24,p.z+.38),.033,this.chrome)
       }
       if(i%5===3) {
         const preferred=i<10?1:-1
-        const d=[preferred,-preferred].find(side=>BUMPERS.every(b=>Math.hypot(p.x+x*side*.48-b.x,p.y+y*side*.48-b.y)>b.r+.23))
+        const d=[preferred,-preferred].find(side=>BUMPERS.every(b=>Math.hypot(p.x+x*side*.25-b.x,p.y+y*side*.25-b.y)>b.r+.23))
         if(d!==undefined) {
-          this.rod(v(p.x+x*d*.48,p.y+y*d*.48,.1),v(p.x+x*d*.44,p.y+y*d*.44,p.z+.10),.075,this.steel)
-          this.disc(p.x+x*d*.48,p.y+y*d*.48,.08,.16,.14,this.steel)
+          this.rod(v(p.x+x*d*.25,p.y+y*d*.25,.1),v(p.x+x*d*.23,p.y+y*d*.23,p.z+.10),.075,this.steel)
+          this.disc(p.x+x*d*.25,p.y+y*d*.25,.08,.16,.14,this.steel)
         }
       }
       if(i%2===0) {
         const f=this.flash(PALETTE.amber,p.x,p.y,p.z+.35,.045)
-        this.box(p.x+x*.50,p.y+y*.50,p.z+.366,.102,.105,.074,f.material,this.stage,false)
+        this.box(p.x+x*.26,p.y+y*.26,p.z+.366,.102,.105,.074,f.material,this.stage,false)
         this.rampLamps.push(f)
       }
     }
@@ -545,10 +554,10 @@ export class TableView {
       }
       case 'sling': this.slings[i].heat=1; color=i===0?PALETTE.red:PALETTE.cyan;break
       case 'lane': case 'skill': this.laneFlashes[i].heat=1; color=PALETTE.amber; break
-      case 'target':case 'fuel':case 'boost':
+      case 'target':case 'armor':
         if(e.index!==undefined){this.targetFlashes[i].heat=1;color=TARGETS[i].color}else color=0xb3de76;break
       case 'kickFire': color=PALETTE.amber;count=10;break
-      case 'orbit':case 'kickCharge':case 'rubber':return
+      case 'orbit':case 'rubber':return
       case 'ramp': this.rampLamps.forEach(f=>f.heat=1); count=9;break
       case 'jackpot': case 'multiball': case 'mission':
         this.shake=.035; this.rampLamps.forEach(f=>f.heat=.5)
@@ -558,9 +567,11 @@ export class TableView {
       case 'tilt': this.shake=.26;return
       case 'hyperLaunch':color=0xa8f4ff;count=32;this.shake=.05;break
       case 'launch': color=PALETTE.amber;count=7;break
-      case 'lock':case 'teleport':case 'gravity':case 'extra':color=PALETTE.cyan;count=22;break
-      case 'worm': color=PALETTE.blue;count=10;break
-      case 'clear': color=PALETTE.red;count=10;break
+      case 'gravity':case 'extra':color=PALETTE.cyan;count=22;break
+      case 'scoop':color=PALETTE.cyan;count=10;break
+      case 'core':color=PALETTE.amber;count=22;this.shake=.03;break
+      case 'revive':case 'closeSave':this.reviveWave=1;color=PALETTE.cyan;count=32;break
+      case 'clear': color=PALETTE.cyan;count=10;break
       case 'save': break
       default: return
     }
@@ -600,10 +611,10 @@ export class TableView {
       const trail=b.mode==='ready' ? game.charge*.27:0
       m.steel.position.copy(v(b.x,b.y-trail,Math.max(-.33,b.z)+RADIUS+.026))
       m.shadow.position.copy(v(b.x+b.z*.26,b.y-trail-.13*b.z,.019))
-      m.shadow.scale.setScalar(1+b.z*.24);m.shadow.visible=b.mode!=='worm'&&b.mode!=='kickout'&&b.mode!=='lock'
+      m.shadow.scale.setScalar(1+b.z*.24);m.shadow.visible=b.mode!=='scoop'
       const movement=m.last.clone().sub(m.steel.position)
       const speed=movement.length()/Math.max(dt,1/120)
-      m.trail.visible=b.mode!=='ready'&&b.mode!=='worm'&&b.mode!=='kickout'&&b.mode!=='lock'&&speed>12&&movement.length()<4
+      m.trail.visible=b.mode!=='ready'&&b.mode!=='scoop'&&speed>12&&movement.length()<4
       if(m.trail.visible) {
         const head=m.steel.position, tail=movement.setLength(Math.min(.36,(speed-10)*.018))
         const positions=m.trail.geometry.attributes.position
@@ -623,9 +634,16 @@ export class TableView {
     this.orbitGate.rotation.y=T.MathUtils.damp(this.orbitGate.rotation.y,orbitOpen?1.46:0,31,dt)
     const postHeight=rules.postActive?.045:-.23
     this.post.position.y=T.MathUtils.damp(this.post.position.y,postHeight,34,dt)
+    this.postLamp.color.set(rules.postWarning?PALETTE.red:PALETTE.cyan);this.postLamp.emissive.copy(this.postLamp.color)
     this.postLamp.emissiveIntensity=rules.postActive?(rules.postWarning?.22+1.6*(.5+.5*Math.sin(time*20)):.88):0
-    const pocket=game.balls.find(b=>b.mode==='kickout')
-    this.kickLamp.emissiveIntensity=pocket?.t?1.2+3*pocket.t:.12
+    this.key.intensity=rules.countdown>0?.75:2.5
+    this.coreLamp.emissive.setHex(rules.armorLeft?PALETTE.amber:PALETTE.red)
+    this.coreLamp.emissiveIntensity=rules.armorLeft?.25+.12*Math.sin(time*2):.8+.7*Math.sin(time*12)
+    this.coreRing.rotation.y=time*(rules.armorLeft?.4:3)
+    this.coreRing.position.y=T.MathUtils.damp(this.coreRing.position.y,rules.armorLeft?.82:1.13,8,dt)
+    this.reviveWave=game.balls.some(b=>b.mode==='revive')?Math.max(.75,this.reviveWave):Math.max(0,this.reviveWave-dt*1.8)
+    this.reviveRing.visible=this.reviveWave>0
+    this.reviveRing.scale.setScalar(1+(1-this.reviveWave)*4)
     const lights: {flash:Flash; strength:number}[] = []
     const update=(f:Flash,active=0)=>{
       f.heat*=Math.exp(-dt*4.65)
@@ -633,7 +651,7 @@ export class TableView {
       if(f.at && f.heat+active>.045)lights.push({flash:f,strength:.95*f.heat+active*.35})
     }
     this.bumperFlashes.forEach((f,i)=>{
-      const color=rules.bumperTier===1?new T.Color(BUMPERS[i].color).getHex():[0,0,0x45e0ed,0xae73ee,0xffcf55][rules.bumperTier]
+      const color=rules.bumperTier===1?new T.Color(BUMPERS[i].color).getHex():[0,0,PALETTE.cyan,PALETTE.amber,PALETTE.amber][rules.bumperTier]
       this.light(f.material,color,.2)
       update(f,attack*.35+(rules.bumperTier-1)*.09)
       this.bumperCaps[i].position.y=.34-f.heat*.12
@@ -641,29 +659,29 @@ export class TableView {
     this.laneFlashes.forEach((f,i)=>update(f, rules.lanes[i]?1.2: rules.skillLane===i && (!game.launches||rules.skill>0||game.balls.some(b=>b.mode==='ready')) ? 1.27+Math.sin(time*5)*.33 : 0))
     this.slings.forEach(f=>update(f))
     this.targetFlashes.forEach((f,i)=>{
-      update(f,TARGETS[i].kind==='boost'&&rules.boostLamps[TARGETS[i].slot]?.52:0)
+      update(f,TARGETS[i].kind==='shield'?.18:0)
       this.targets[i].position.y=T.MathUtils.damp(this.targets[i].position.y,rules.targets[i]?-.28:.31,19,dt)
     })
     const runner=game.balls.find(b=>b.mode==='ramp')
     this.rampLamps.forEach((f,i)=>update(f,attack*(rules.countdown>0?2:.12)+ (runner && Math.abs(runner.t*14-i)<2 ? 1.5:0)))
-    this.wormRings.forEach((root,i)=>{
-      root.rotation.y=time*(i%2?-.8:.8)
-      const captured=game.balls.find(b=>(b.mode==='worm'&&b.source===i||b.mode==='lock')&&Math.hypot(b.x-WORMS[i].x,b.y-WORMS[i].y)<.7)
-      root.scale.setScalar(captured?1-Math.min(.7,captured.t):1+.035*Math.sin(time*3+i))
-      root.traverse(o=>{if(o instanceof T.Mesh)(o.material as T.MeshStandardMaterial).emissiveIntensity=rules.lockLit?1.4:.55})
+    this.scoopRings.forEach(root=>{
+      root.rotation.y=time*.65
+      const captured=game.balls.find(b=>b.mode==='scoop'&&b.t<.45)
+      root.scale.setScalar(captured?1-Math.min(.4,captured.t):1)
     })
-    this.diverter.rotation.y=T.MathUtils.damp(this.diverter.rotation.y,rules.lockLit?-.8:.38,8,dt)
-    this.diverterLamp.emissiveIntensity=rules.lockLit?1.2+.5*Math.sin(time*8):.05
-    this.lockLamp.emissiveIntensity=rules.countdown>0?attack*3:rules.lockLit?1.2:rules.lock?.6:.08
-    this.well.visible=rules.gravity>0;this.well.rotation.y=-time*2.4
-    this.well.scale.setScalar(1+.035*Math.sin(time*7))
-    const mask=game.balls.reduce((mask,b)=>mask|b.fuelMask,0)
-    this.passageLights.forEach((m,i)=>this.light(m,rules.fuelLow?PALETTE.red:0xb3de76,(mask&(1<<i))?1.4:rules.fuelTrail>0&&i<6*(1.2-rules.fuelTrail)/1.2?1:.18+.3*Math.max(0,Math.sin(time*5-i))))
+    this.well.visible=!!rules.gravity;this.well.rotation.y=-time*.65
     this.chargeTicker.forEach((f,i)=>{
       this.light(f.material,game.charge>=.98?0xa8f4ff:i<2?0x78cfc5:i<5?PALETTE.amber:PALETTE.cyan,.15)
       update(f,game.charge*7>i?1.75:0)
     })
-    this.kickbacks.forEach((m,i)=>m.emissiveIntensity=rules.kickbacks[i]&&!rules.tilted?.64:0)
+    this.kickbacks.forEach((m,i)=>{
+      const lit=rules.kickbacks[i]&&!rules.tilted
+      m.emissiveIntensity=lit?1.05:0;this.shieldBeams[i].visible=lit
+    })
+    this.reviveSegments.forEach((m,i)=>{
+      const filled=!rules.tilted&&(rules.reviveCharges>0||rules.reviveEnergy>=(i+1)*25)
+      m.emissiveIntensity=filled?.65+.13*Math.sin(time*2):0
+    })
     lights.sort((a,b)=>b.strength-a.strength)
     this.lightPool.forEach((light,i)=>{
       const beam=lights[i]
@@ -682,10 +700,7 @@ export class TableView {
       const lamp=guidance[id], pulse=.50+.50*Math.sin(time*(lamp==='red'?12:5.8))
       this.light(m,lampColors[lamp],lamp==='off'?0:.51+1.65*pulse)
     })
-    const fuelColor=rules.fuelLow?PALETTE.red:0xb7d66e
-    this.fuelLights.forEach((m,i)=>this.light(m,i<rules.fuelCells?fuelColor:0x364039,i<rules.fuelCells?(rules.fuelLow?.22+.8*(.5+.5*Math.sin(time*14)):.62):0))
     this.rankLights.forEach((m,i)=>this.light(m,i<rules.rank?PALETTE.white:0x303b46,i<rules.rank?.71:0))
-    this.hyperLights.forEach((m,i)=>this.light(m,i<rules.hyper?PALETTE.cyan:0x303b46,i<rules.hyper?(pocket?1.2+Math.sin(time*22-i):.74):0))
     let j=0
     for(let i=this.sparks.length-1;i>=0;i--) {
       const p=this.sparks[i]

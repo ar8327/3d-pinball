@@ -2,7 +2,7 @@ import type { Cue, Event } from './rules'
 import { TRACKS } from './music'
 
 const note = (m:number)=>440*2**((m-69)/12)
-const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048,rubber:.048,fuel:.055,boost:.055}
+const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048,rubber:.048,core:.10,armor:.05,combo:.05}
 
 export class ArcadeAudio {
   private ctx?: AudioContext
@@ -20,7 +20,7 @@ export class ArcadeAudio {
   private bgm = .47
   private sfx = .72
   private mute = false
-  private intense = false
+  private tier = 0
   private playing = false
   private track = 0
   private blocked = false
@@ -103,16 +103,16 @@ export class ArcadeAudio {
     else this.wellHum.gain.setValueAtTime(0,t)
     this.wellPan.pan.setTargetAtTime(Math.sin(t*2.4)*.6,t,.04)
   }
-  status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute,playing:this.playing,gravity:this.gravityActive,silenced:this.paused,voices:this.voices.size } }
-  setMode(track:number,intense:boolean,playing:boolean) {
+  status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, tier:this.tier,bpm:[108,118,130,134][this.tier], mute:this.mute,playing:this.playing,gravity:this.gravityActive,silenced:this.paused,voices:this.voices.size } }
+  setMode(track:number,tier:number,playing:boolean) {
     if(this.track!==track) { this.track=track;this.step=0 }
-    if(this.intense!==intense&&this.ctx&&this.musicColor) {
+    if(this.tier!==tier&&this.ctx&&this.musicColor) {
       const now=this.ctx.currentTime, f=this.musicColor.frequency
       f.cancelAndHoldAtTime(now)
-      f.exponentialRampToValueAtTime(intense?6200:2600,now+(intense?.68:.45))
+      f.exponentialRampToValueAtTime([2400,3800,6200,7600][tier],now+(tier>this.tier?.68:.45))
     }
     if(this.playing&&!playing)this.stopVoices()
-    this.intense=intense;this.playing=playing&&!this.blocked
+    this.tier=tier;this.playing=playing&&!this.blocked
   }
   private tone(f:number,g:number,t:number,len:number,vol:number,shape:OscillatorType,cut:number,fx=false,wet=0,pan=0,openTo?:number) {
     const c=this.ctx!,o=c.createOscillator(),amp=c.createGain(),lp=c.createBiquadFilter(),p=c.createStereoPanner()
@@ -143,15 +143,15 @@ export class ArcadeAudio {
     const t=this.ctx.currentTime
     if(!this.playing||this.mute||this.bgm===0){this.next=t+.026;return}
     if(this.next<t-.08)this.next=t+.026
-    const tr=TRACKS[this.track], hot=this.intense
-    const beat=60/(tr.bpm+(hot?24:0)), s=beat/4
+    const tr=TRACKS[this.track], hot=this.tier>=2
+    const beat=60/[108,118,130,134][this.tier], s=beat/4
     while(this.next<t+.11) {
       const n=this.step++, p=n%16, bar=tr.bars[Math.floor(n/16)%4], at=this.next, odd=p%2!==0
       const {root,chord}=bar
       if(p===0||p===8||hot&&p%4===0)this.tone(122,41,at,.225,.29,'sine',1000)
       if(p===4||p===12){this.hiss(at,.14,.112,1840);this.tone(174,115,at,.095,.064,'triangle',720)}
       if(!odd||hot||p===7)this.hiss(at,odd?.043:.071,odd?.047:.062,4500,false,p%4===0?-.19:.21)
-      if(!odd&&p!==6&&p!==14||hot&&odd) {
+      if(!odd&&p!==6&&p!==14||this.tier>=1&&odd) {
         const f=note(root+(p===6||p===14?7:0)+(p===10?12:0))
         this.tone(f,f,at,s*(hot?1.42:1.8),.146,'triangle',hot?870:620)
         this.tone(f*2,f*2,at,s*1.25,.047,'sawtooth',500)
@@ -160,7 +160,7 @@ export class ArcadeAudio {
         const sequence=[0,1,2,3,2,1,3,2], index=sequence[(hot?p:p/2)%sequence.length]
         const midi=chord[index]+(p%8>3?24:12), f=note(midi)
         this.tone(f,f,at,s*2.05,hot?.058:.049,'triangle',hot?2950:2050,false,.64,p%4===0?-.37:.37)
-        if(hot&&odd) {
+        if(this.tier===3&&odd) {
           const top=note(Math.min(100,midi+12))
           this.tone(top,top,at,s*2.85,.038,'sawtooth',1250,false,.55,p%4===1?.48:-.48,4700)
         }
@@ -184,7 +184,7 @@ export class ArcadeAudio {
   play(e:Event) {
     if(!this.ctx||this.ctx.state!=='running'||this.mute||!this.sfx)return
     const now=this.ctx.currentTime, interval=spacing[e.cue]
-    if(interval&&!(e.cue==='fuel'&&e.level===undefined)) {
+    if(interval) {
       if(now-(this.lastHit[e.cue]??-Infinity)<interval)return
       this.lastHit[e.cue]=now
     }
@@ -202,28 +202,27 @@ export class ArcadeAudio {
         tone(111,43,.22,.28,'sine',1100,.08);tone(f,f*1.63,.21,.20,'triangle',2000,.62);noise(.043,.088,2500);break
       }
       case 'sling': tone(197,72,.136,.20,'triangle',1500);noise(.10,.124,1430);break
-      case 'spinner': tone(510,348,.056,.12,'triangle',2300,.06);noise(.043,.148,2840);break
+      case 'spinner': tone(note(72+[0,2,4,7,9][(e.level??0)%5]),note(72+[0,2,4,7,9][(e.level??0)%5]),.08,.10,'triangle',2300,.06);noise(.043,.148,2840);break
+      case 'armor':noise(.18,.15,2900);chord([48,55,60],.15,.02,.09);break
+      case 'core':tone(80,35,.35,.3,'sine',900,.3);noise(.06,.12,1300);break
+      case 'revive':chord([48,55,60,64,67,72,79],.58,.06,.14);break
+      case 'closeSave':chord([67,72,79],.26,.04,.09);break
+      case 'combo':chord([72+[0,2,4,7,9,12][((e.level??1)-1)%6]],.25,.01,.11);break
       case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
       case 'rubber': tone(212,112,.066,.115,'triangle',1220,.04);noise(.022,.056,1950);break
-      case 'fuel': chord(e.level===undefined?[60,62,64,67,69,72]:[60+[0,2,4,7,9,12][e.level]],.24,.07,.1);break
-      case 'lowFuel':tone(180,180,.12,.15);tone(180,180,.12,.15,'triangle',1800,.2,.24);break
       case 'hyperLaunch':noise(.38,.17,3200);tone(65,760,.65,.19,'sawtooth',2200,.5);chord([60,67,72,79],.32,.04,.12);break
-      case 'teleport':tone(110,1760,.29,.16,'sine',2700,.7);noise(.13,.1,3400);break
       case 'gravity':tone(110,440,.8,.09,'sine',1200,.6);break
-      case 'lock':chord([48,55,60],.4,.09,.12);break
       case 'countdown':
         for(let i=0;i<3;i++)tone(440+i*220,440+i*220,.18,.15,'square',1700,.2,i*.4)
         break
       case 'extra':chord([60,64,67,72,76,79,84],.6,.08,.13);break
-      case 'boost': chord([69,72,79],.20,.036,.120);break
       case 'orbit': tone(208,1000,.49,.16,'sine',2440,.49);break
-      case 'kickCharge': tone(146,740,.46,.14,'triangle',1710,.42);chord([48,55,60,64,67].slice(0,e.level??1),.38,.045,.09);break
       case 'kickFire': tone(480,92,.24,.26,'triangle',2450,.34);noise(.118,.105,1650);break
       case 'lane': chord([69,76],.28,.033,.105);break
       case 'clear': chord([60,64,67,72]);break
       case 'skill': chord([64,67,71,76,79],.47,.06,.154);break
       case 'ramp': tone(180,808,.62,.19,'triangle',2050,.54);tone(90,303,.58,.13,'sine',900,.3);break
-      case 'worm': tone(525,59,.57,.22,'triangle',1900,.7);noise(.37,.14,900);break
+      case 'scoop': tone(525,59,.57,.22,'triangle',1900,.7);noise(.37,.14,900);break
       case 'save': chord([64,71,76,81],.43,.042,.119);break
       case 'nudge': tone(77,39,.125,.18,'sine');break
       case 'tilt': tone(301,99,.36,.26,'triangle',830,.35);tone(290,76,.42,.20,'triangle',840,.39,.22);break

@@ -20,7 +20,7 @@ h1,h2,h3,p,dl,dd {margin:0}
 .cabinet {width:100%;height:100svh;display:grid;grid-template-columns:minmax(0,1fr) clamp(260px,23vw,300px)}
 #theater {position:relative;min-height:0;overflow:hidden;background:#080b10;touch-action:none}
 #table-view,#table-view canvas {display:block;width:100%;height:100%}
-#table-message {position:absolute;left:50%;top:49%;transform:translate(-50%,-50%);padding:10px 16px;background:#15171ded;color:var(--amber);border:1px solid #9c7a43;white-space:nowrap}
+#table-message {position:absolute;left:50%;top:49%;transform:translate(-50%,-50%);padding:10px 16px;background:#15171ded;color:var(--amber);border:1px solid #9c7a43;white-space:pre-line;text-align:center;line-height:1.7}
 .backbox {
   display:flex;flex-direction:column;padding:34px 22px 22px;gap:26px;
   border-left:1px solid #47494a;
@@ -54,13 +54,13 @@ h1 small {font-size:12px;font-weight:620;color:var(--muted);margin-left:4px}
 #mission-hint {font-size:14px;line-height:1.55;min-height:44px;color:#e1dbcb}
 .status {display:grid;gap:6px;margin-top:16px}
 .status>div {display:flex;justify-content:space-between;align-items:center;gap:6px}
-.status dd {font-size:12px;font-weight:630;color:#c7c9c8;text-align:right}
+.status dd {font-size:13px;font-weight:630;color:#c7c9c8;text-align:right}
 .status .on {color:#f2d597}
 .fuel-cells {display:flex;gap:3px}
 .fuel-cells i {display:block;width:11px;height:7px;background:#4c4f4b;border-radius:1px}
 .fuel-cells .full {background:#b2c570}
 .fuel-cells.low .full {background:#ff7471}
-#signal-text {margin-top:15px;min-height:2.6em;color:#e6bd76;line-height:1.4;font-size:13px}
+#signal-text {margin-top:15px;min-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e6bd76;line-height:1.4;font-size:13px}
 .actions {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-top:auto;border-top:1px solid var(--line);padding-top:15px}
 .actions button,.touch-controls button {
   background:#323436;border:1px solid #54575a;border-radius:3px;padding:0;min-width:0;touch-action:none;

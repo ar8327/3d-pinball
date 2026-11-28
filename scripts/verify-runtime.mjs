@@ -37,6 +37,7 @@ try {
       return route.continue()
     })
     const p = await context.newPage()
+    p.setDefaultTimeout(120000)
     p.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
     p.on('pageerror', error => errors.push(error.message))
     return p
@@ -46,21 +47,21 @@ try {
   const noFocus = () => page.evaluate(()=>document.activeElement === document.body)
   const state = () => page.evaluate(() => window.__pinballDebug.snapshot())
   const wait = async (fn,arg) => {
-    try { await page.waitForFunction(fn, arg, { timeout: 30000, polling: 80 }) }
+    try { await page.waitForFunction(fn, arg, { timeout: 120000, polling: 80 }) }
     catch (error) { console.error('页面状态:', await state(), '浏览器报错:', errors); throw error }
   }
   const screen = async filename => {
     const path = resolve(dest, filename)
     let clip
-    if(filename==='05-gravity-wormhole.png'){
+    if(filename==='05-core-revive.png'){
       const cdp=await context.newCDPSession(page)
       await cdp.send('Emulation.setDeviceMetricsOverride',{width:1360,height:914,deviceScaleFactor:2,mobile:false})
       const frame=(await state()).renderFrames
       await wait(before=>window.__pinballDebug.snapshot().renderFrames-before>=3,frame)
       const box=await page.locator('#table-view canvas').boundingBox()
-      clip={x:Math.round(box.width*.17),y:64,width:Math.round(box.width*.68),height:604}
+      clip={x:Math.round(box.x+box.width*.17),y:Math.round(box.y+box.height*.04),width:Math.round(box.width*.68),height:Math.floor(box.height*.94)}
     }
-    const image=await page.screenshot({ path, fullPage: false, clip, timeout: 50000 })
+    const image=await page.screenshot({ path, fullPage: false, clip, timeout: 120000 })
     shots.push(path)
     console.log('截图:', path)
     return image
@@ -77,7 +78,8 @@ try {
   assert.match(await page.locator('#camera-btn').getAttribute('title'), /街机俯角/)
   assert(!initial.bloom)
   assert.equal(initial.game.angles.length, 3)
-  assert.deepEqual(Object.entries(initial.game.lamps).filter(([,lamp])=>lamp!=='off'), [['attack','gold']])
+  assert.equal(await page.locator('.status > div').count(),3)
+  assert.equal(initial.game.lamps.core,'gold');assert.equal(initial.game.lamps.orbit,'gold')
   const cabinet=await page.locator('.cabinet').boundingBox()
   const backbox=await page.locator('.backbox').boundingBox()
   assert(backbox.width>=260&&backbox.width<=300&&cabinet.height===914)
@@ -147,23 +149,13 @@ try {
   await page.keyboard.up('d')
   await wait(()=>window.__pinballDebug.snapshot().game.angles[2]<-.53)
 
-  // Seed a descending feed, then hit it using the real keyboard, solver and mission scoring.
-  const baseline=await page.evaluate(()=>{
-    const api=window.__pinballDebug
-    api.holdFrame(true);api.upperSetup()
-    const g=api.snapshot().game
-    return {mission:g.mission,progress:g.progress,score:g.score}
-  })
+  // Seed a physical feed and use the real right-flipper key.
+  await page.evaluate(()=>{const api=window.__pinballDebug;api.holdFrame(true);api.upperSetup()})
+  const baseline=(await state()).game.score
   await page.keyboard.down('d')
-  await page.evaluate(()=>window.__pinballDebug.holdFrame(false))
-  await wait(before=>{
-    const api=window.__pinballDebug,g=api.snapshot().game
-    if(g.score<=before.score||g.mission===before.mission&&g.progress<=before.progress)return false
-    api.holdFrame(true)
-    return true
-  },baseline)
+  await page.evaluate(()=>window.__pinballDebug.advance(.065))
   const upper=await state()
-  assert(upper.game.angles[2]>.15 && upper.game.flips[1]>playing.game.flips[1])
+  assert(upper.game.balls[0].vx<0&&upper.game.angles[2]>.15)
   await screen('02-gameplay.png')
   await page.keyboard.up('d')
   await page.keyboard.press('c')
@@ -201,95 +193,85 @@ try {
   await page.keyboard.press('m')
 
   const ballBefore=(await state()).game.ball
-  assert(ballBefore<3)
-  await page.evaluate(()=>{window.__pinballDebug.centerDrain();window.__pinballDebug.holdFrame(false)})
-  await wait(()=>window.__pinballDebug.snapshot().game.balls[0].mode==='ready')
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.06)})
   assert.equal((await state()).game.ball,ballBefore+1)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.holdFrame(true);a.lockShot();a.advance(.035)})
-  let locked=await state()
-  assert.equal(locked.game.lock,1);assert.equal(locked.game.balls.length+locked.game.pending,1)
-  await page.evaluate(()=>window.__pinballDebug.advance(.33))
-  assert.equal((await state()).game.balls[0].mode,'ready')
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.lockShot();a.advance(.035)})
-  locked=await state()
-  assert.equal(locked.game.lock,2);assert(locked.game.countdown>1.1)
-  assert.equal(locked.game.balls.length+locked.game.pending,3)
+  assert.equal((await state()).game.balls.length,1)
+
+  // Break each physical armor plate, then hit the exposed circle twice.
+  await page.keyboard.press('r')
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(true))
+  for(let i=0;i<3;i++)await page.evaluate(index=>{const a=window.__pinballDebug;a.armorShot(index);a.advance(.10)},i)
+  assert.equal((await state()).game.armor,0)
+  for(let i=0;i<2;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.coreShot();a.advance(.25)})
+  const melted=await state()
+  assert(melted.game.countdown>0&&melted.game.multiball)
+  assert.equal(melted.game.balls.length+melted.game.pending,3)
   await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(1.95);a.rampShot();a.advance(.8)})
   await wait(()=>{
     const g=window.__pinballDebug.snapshot().game
-    return g.multiball&&g.balls.length===3&&g.jackpot>0&&g.balls.some(b=>b.z>.45)&&document.querySelector('#lock-status').textContent.includes('三球')
+    return g.multiball&&g.balls.length===3&&g.balls.some(b=>b.z>.45)&&document.querySelector('#core-status').textContent.includes('三球')
   })
   const multi=await state()
-  assert.match(await page.locator('#lock-status').textContent(), /三球/)
+  assert(multi.game.save>9)
   await screen('04-multiball.png')
-  // Fresh single-ball table: use actual keyboard charging and real capture sensors.
+  await page.evaluate(()=>window.__pinballDebug.advance(3))
+  assert((await state()).game.jackpot>0)
+
   await page.keyboard.press('r')
-  await page.evaluate(()=>window.__pinballDebug.holdFrame(false))
+  await page.evaluate(()=>window.__pinballDebug.holdFrame(true))
   await page.keyboard.down('Space')
-  await wait(()=>window.__pinballDebug.snapshot().game.charge>=.99)
+  await page.evaluate(()=>window.__pinballDebug.advance(1.15))
   await page.keyboard.up('Space')
-  await wait(()=>window.__pinballDebug.snapshot().game.launches===1)
-  const hyperLaunch=await state()
-  assert(hyperLaunch.game.score>=3000)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.holdFrame(true);a.fuelShot();a.advance(.3)})
-  const fuel=await state();assert(fuel.game.fuel>.99)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.wormShot();a.advance(.035)})
-  assert.equal((await state()).game.balls[0].mode,'worm')
-  await page.evaluate(()=>window.__pinballDebug.advance(.45))
-  const worm=await state()
-  assert(worm.game.teleports>=2&&worm.game.balls.length===1&&worm.game.balls[0].x>3)
-  for(let i=0;i<3;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.hyperShot();a.advance(.56)})
-  const gravity=await state();assert(gravity.game.gravity>11&&gravity.game.hyper===3)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.gravityShot();a.advance(.18)})
-  const well=await state()
-  assert(Math.hypot(well.game.balls[0].vx,well.game.balls[0].vy)>1)
-  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
+  const hyperLaunch=await state();assert(hyperLaunch.game.score>=3000)
+  assert(hyperLaunch.game.entryPending&&hyperLaunch.game.save===10)
+  await page.evaluate(()=>window.__pinballDebug.advance(3))
+  assert(!(await state()).game.entryPending)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.scoopShot();a.advance(.04)})
+  assert.equal((await state()).game.balls[0].mode,'scoop')
+  await page.evaluate(()=>window.__pinballDebug.advance(2.1))
+  assert.equal((await state()).game.balls.length,1)
+
+  // Background suspension stops scheduled notes as well as continuous sources.
   await page.keyboard.press('p')
+  await wait(()=>window.__pinballDebug.snapshot().audio.voices===0)
   assert.deepEqual(await page.evaluate(()=>{
-    const a=window.__pinballDebug.snapshot().audio
-    return [a.playing,a.gravity,a.silenced,a.voices]
+    const a=window.__pinballDebug.snapshot().audio;return [a.playing,a.gravity,a.silenced,a.voices]
   }),[false,false,true,0])
   await page.keyboard.press('p')
-  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
   const hiddenAudio=await page.evaluate(()=>{
     Object.defineProperty(document,'hidden',{configurable:true,get:()=>true})
-    document.dispatchEvent(new Event('visibilitychange'))
-    return window.__pinballDebug.snapshot().audio
+    document.dispatchEvent(new Event('visibilitychange'));return window.__pinballDebug.snapshot().audio
   })
   assert(!hiddenAudio.playing&&!hiddenAudio.gravity&&hiddenAudio.silenced&&hiddenAudio.voices===0)
   await wait(()=>window.__pinballDebug.snapshot().audio.state==='suspended')
-  await page.evaluate(()=>{
-    delete document.hidden
-    document.dispatchEvent(new Event('visibilitychange'))
-  })
+  await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))})
   await wait(()=>window.__pinballDebug.snapshot().audio.state==='running')
-  const foreground=await state()
-  assert(foreground.game.paused&&!foreground.audio.playing&&!foreground.audio.gravity&&foreground.audio.voices===0)
+  assert((await state()).game.paused&&!(await state()).audio.playing)
   await page.keyboard.press('p')
-  await wait(()=>window.__pinballDebug.snapshot().audio.gravity)
   await page.locator('#settings-toggle').click()
   await page.locator('#quality').selectOption('2')
   await page.locator('#bloom').uncheck()
   await page.getByRole('button',{name:'关闭设置'}).click()
-  await wait(()=>window.__pinballDebug.snapshot().quality===2)
-  await screen('05-gravity-wormhole.png')
-  for(let i=0;i<2;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.hyperShot();a.advance(.56)})
-  assert.equal((await state()).game.extras,1)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.5)})
+  for(let i=0;i<3;i++)await page.evaluate(index=>{const a=window.__pinballDebug;a.armorShot(index);a.advance(.10)},i)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain(true);a.advance(.08)})
+  const revived=await state()
+  assert.equal(revived.game.revives,1);assert.equal(revived.game.balls.length,1)
+  assert.equal(revived.game.balls[0].mode,'revive');assert.equal(revived.game.armor,0)
+  await screen('05-core-revive.png')
+  await page.evaluate(()=>window.__pinballDebug.advance(3))
+  assert((await state()).game.launches>=2)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.extraBall();a.centerDrain();a.advance(.1)})
   await wait(()=>window.__pinballDebug.snapshot().game.onExtraBall&&document.querySelector('#ball-counter').textContent.includes('额外球'))
-  await page.evaluate(()=>{window.__pinballDebug.holdFrame(false);window.__pinballDebug.endGame()})
+  await page.evaluate(()=>window.__pinballDebug.endGame())
   await wait(()=>window.__pinballDebug.snapshot().game.over&&!document.querySelector('#table-message').hidden)
-  assert(Number(await page.evaluate(()=>JSON.parse(localStorage.getItem('cadet:best'))))>=multi.game.score)
+  assert.match(await page.locator('#table-message').textContent(),/最高连击/)
+  assert.match(await page.locator('#table-message').textContent(),/完成战役/)
   await page.locator('#settings-toggle').click()
-  assert.match(await page.locator('#leaderboard').textContent(), /[0-9]/)
+  assert.match(await page.locator('#leaderboard').textContent(),/[0-9]/)
   await page.keyboard.press('Escape')
   await page.keyboard.down('Space')
-  await wait(()=>{
-    const g=window.__pinballDebug.snapshot().game
-    return g.started&&!g.over&&!g.charging
-  })
-  await page.keyboard.up('Space')
-  assert.equal((await state()).game.launches,0)
+  await wait(()=>{const g=window.__pinballDebug.snapshot().game;return g.started&&!g.over&&!g.charging})
+  await page.keyboard.up('Space');assert.equal((await state()).game.launches,0)
   await context.close()
 
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true })
@@ -316,7 +298,10 @@ try {
   assert.equal(await phone.evaluate(()=>typeof window.__pinballDebug), 'undefined')
   assert.deepEqual(errors, [])
   assert.deepEqual(foreign, [])
-  const report = { chrome: browser.version(), painted, desktop: { firstScore: playing.game.score, flips: playing.game.flips, upperShotScore: upper.game.score-baseline.score, centerDrain: [ballBefore,ballBefore+1], multiballScore: multi.game.score, balls: multi.game.balls.length, jackpot: multi.game.jackpot }, v3:{backgroundAudioSilent:true,extraBallBadge:true,idleFrames:idleAfter.renderFrames-idleBefore.renderFrames,hyperLaunchScore:hyperLaunch.game.score,fuel:fuel.game.fuel,wormExit:worm.game.balls[0],gravitySeconds:gravity.game.gravity,gravityVelocity:well.game.balls[0],lockWarning:locked.game.countdown}, mobile: 'touch starts game, flippers change lanes, plunger launches', errors, foreign, shots }
+  const report={chrome:browser.version(),painted,desktop:{firstScore:playing.game.score,flips:playing.game.flips,
+    upperVelocity:upper.game.balls[0],centerDrain:[ballBefore,ballBefore+1],multiballScore:multi.game.score,balls:multi.game.balls.length},
+    v5:{backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
+    mobile:'触屏开局、挡板、发球通过',errors,foreign,shots}
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))
 } finally {

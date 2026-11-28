@@ -1,273 +1,287 @@
-import { MISSIONS, MULTIPLIERS, POST_UP, RANKS, TARGET_BANKS, TARGETS } from './table'
+import { CAMPAIGNS, CORE, MULTIPLIERS, POST_UP, RANKS, TARGETS } from './table'
 import type { Insert } from './table'
 
 export type Lamp = 'off' | 'gold' | 'cyan' | 'red'
-export const LAUNCH_SAVE = 4.5, MULTI_SAVE = 8
-const FUEL_PER_SECOND = 1/82, SHIELDS=TARGET_BANKS[0].targets.length
-export type Cue = 'flip' | 'release' | 'charge' | 'launch' | 'bumper' | 'sling' | 'spinner' | 'target' | 'clear' | 'lane' | 'skill' | 'ramp' | 'worm' | 'save' | 'nudge' | 'tilt' | 'drain' | 'mission' | 'multiball' | 'jackpot' | 'orbit' | 'rubber' | 'fuel' | 'boost' | 'kickCharge' | 'kickFire' | 'hyperLaunch' | 'teleport' | 'gravity' | 'lock' | 'countdown' | 'extra' | 'lowFuel'
-export type Event = { cue: Cue; headline?: string; x?: number; y?: number; index?: number; level?: number }
-export type RuleHit = 'bumper' | 'sling' | 'spinner' | 'target' | 'lane' | 'ramp' | 'worm' | 'kickback' | 'post' | 'orbit' | 'rubber' | 'kick' | 'passage' | 'gravity'
+export const LAUNCH_SAVE = 10, MULTI_SAVE = 12
+export type Cue = 'flip' | 'release' | 'charge' | 'launch' | 'bumper' | 'sling' | 'spinner' | 'target' | 'armor' | 'core' | 'clear' | 'lane' | 'skill' | 'ramp' | 'scoop' | 'save' | 'closeSave' | 'revive' | 'combo' | 'nudge' | 'tilt' | 'drain' | 'mission' | 'multiball' | 'jackpot' | 'orbit' | 'rubber' | 'kickFire' | 'hyperLaunch' | 'gravity' | 'countdown' | 'extra'
+export type Event = {cue:Cue;headline?:string;x?:number;y?:number;index?:number;level?:number}
+export type Route = 'orbit' | 'rightOrbit' | 'ramp' | 'core' | 'scoop' | 'spinner'
+export type RuleHit = Route | 'bumper' | 'sling' | 'target' | 'lane' | 'kickback' | 'post' | 'rubber'
 
-// Scoring and lamps only. Physical capture/replacement/release belongs to Pinball.
+// Rules request a launch/protection; physics alone creates, replaces and releases balls.
 export class Rules {
-  score = 0
-  best: number
-  ball = 1
-  multiplier = 0
-  mission = 0
-  progress = 0
-  rank = 0
-  lanes = [false, false, false]
-  skillLane = 1
-  skill = 0
-  targets = TARGETS.map(()=>false)
-  targetCooldown = TARGETS.map(()=>0)
-  boostLamps = [false,false,false]
-  boostTime = 0
-  bumperTier = 1
-  fuel = 1
-  fuelTrail = 0
-  hyper = 0
-  gravity = 0
-  post = 0
-  postRequested = 0
-  shieldTime = 0
-  targetReset = 0
-  lock = 0
-  lockReady = false
-  countdown = 0
-  wormMultiplier = 1
-  extraBalls = 0
-  onExtraBall = false
-  extrasAwarded = 0
-  kickbacks = [false,false]
-  save = 0
-  bumpChain = 0
-  bumpWindow = 0
-  combo = 0
-  comboWindow = 0
-  multiball = false
-  jackpot = 0
-  tilt = 0
-  tiltMeter = 0
-  over = false
-  lastBonus = 0
-  lastBallPoints = 0
-  ballStart = 0
-  ballHits = 0
-  readonly events: Event[] = []
+  score=0
+  best:number
+  readonly startingBest:number
+  ball=1
+  multiplier=0
+  rank=0
+  lanes=[false,false,false]
+  skillLane=1
+  skill=0
+  targets=TARGETS.map(()=>false)
+  targetCooldown=TARGETS.map(()=>0)
+  targetReset=0
+  coreHits=0
+  coreCooldown=0
+  stage=0
+  progress=0
+  stageTime=0
+  medals=0
+  meteorPool=0
+  wizard=0
+  wizardRoutes=new Set<Route>()
+  campaignWins=0
+  combo=0
+  maxCombo=0
+  comboWindow=0
+  lastRoute:Route|null=null
+  overdrive=0
+  kickbacks=[true,false]
+  shieldMask=0
+  bumperHits=0
+  bumpChain=0
+  bumpWindow=0
+  post=0
+  postRequested=0
+  save=0
+  entryPending=false
+  entryPost=0
+  reviveCharges=1
+  reviveEnergy=0
+  revivesUsed=0
+  rechargeEarned=false
+  totalRevives=0
+  closeSaves=0
+  closeCooldown=0
+  multiball=false
+  countdown=0
+  // Physics consumes this request exactly once; countdown is a presentation clock.
+  multiRequest=0
+  multiProtection=MULTI_SAVE
+  jackpot=0
+  totalMultiballs=0
+  extraBalls=0
+  onExtraBall=false
+  tilt=0
+  tiltMeter=0
+  over=false
+  lastBonus=0
+  lastBallPoints=0
+  ballStart=0
+  ballHits=0
+  readonly events:Event[]=[]
 
-  constructor(best = 0) { this.best = best }
-  get factor() { return MULTIPLIERS[this.multiplier] }
-  get missionInfo() { return MISSIONS[this.mission % MISSIONS.length] }
-  get hotMusic() { return this.multiball || this.progress === this.missionInfo.total-1 }
-  get fuelLow() { return this.fuel<=.2 }
-  get fuelCells() { return Math.ceil(this.fuel*5) }
-  get postActive() { return this.post>0&&!this.tilted }
-  get postWarning() { return this.postActive&&this.post<1.8 }
-  get scoringFactor() { return this.factor*(this.boostTime>0?2:1) }
-  get tilted() { return this.tilt > 0 }
-  get lockLit() { return this.lockReady&&!this.multiball&&!this.tilted }
-  get objective() {
-    const step=`任务 ${this.mission%MISSIONS.length+1}/6：`, m=this.missionInfo
-    if(this.tilted)return '摇台过量，本球挡板已停用。'
-    if(this.countdown>0)return '超空间多球启动！3 球出击'
-    if(this.fuel<=0)return step+'打红色燃料靶或穿过左上补给通道，恢复任务。'
-    if(this.multiball)return step+'打金色斜坡，赢取 Jackpot！'
-    if(this.lockLit)return `LOCK 已亮 · 射入虫洞或斜坡锁球（${this.lock}/2）`
-    return step+`${m.hint}（${this.progress}/${m.total}）。`
-  }
-  get guidance(): Record<Insert,Lamp> {
-    const s:Record<Insert,Lamp>={attack:'off',warp:'off',orbit:'off',worm:'off',shield:'off',fuel:'off',boost:'off',kick:'off'}
-    if(this.tilted||this.over)return s
-    if(this.fuel>0){
-      switch(this.mission%MISSIONS.length){
-        case 0:case 3:s.attack='gold';break
-        case 1:s.fuel=s.orbit='gold';break
-        case 2:s.worm='gold';break
-        case 4:s.kick='gold';break
-        case 5:s.shield='gold';break
-      }
+  constructor(best=0){this.best=best;this.startingBest=best}
+  get factor(){return MULTIPLIERS[this.multiplier]}
+  get scoringFactor(){return this.factor*(this.overdrive>0?2:1)}
+  get tilted(){return this.tilt>0}
+  get postActive(){return this.post>0&&!this.tilted}
+  get postWarning(){return this.postActive&&this.post<2}
+  get armorLeft(){return this.targets.slice(0,3).filter(v=>!v).length}
+  get bumperTier(){return Math.min(4,1+this.multiplier+(this.multiball?1:0))}
+  get gravity(){return this.stage===3&&!this.tilted&&!this.over&&!this.wizard}
+  get musicTier(){return this.wizard?3:this.multiball||this.armorLeft===0?2:this.combo>=2||this.stage>0?1:0}
+  get missionInfo(){return this.wizard?{title:'星核决战',total:4}:CAMPAIGNS[this.stage]}
+  get objective(){
+    if(this.tilted)return 'TILT · 本球挡板停用'
+    if(this.countdown>0)return '星核超新星 · 三球即将出击'
+    if(this.wizard)return `四条金色主航道 · 超级大奖 ${Math.ceil(this.wizard)}s`
+    switch(this.stage){
+      case 0:return `打${this.progress%2?'左翼斜坡或右环道':'左环道'} · 钟摆突围 ${this.progress}/4`
+      case 1:return `破甲后重击星核 ${this.progress}/3 · ${Math.ceil(this.stageTime)}s`
+      case 2:return this.stageTime>10?`刷缓冲器与飞轮 · 陨石奖池 ${this.meteorPool}`:`打左翼斜坡，双倍兑现 · ${Math.ceil(this.stageTime)}s`
+      default:return `切断引力锚链 ${this.progress}/3 · 打${['左环道','跃迁井','左翼斜坡'][this.progress]}`
     }
-    if(this.multiball)s.warp='gold'
-    else if(this.lockLit)s.worm=s.warp='cyan'
-    if(this.fuelLow)s.fuel='red'
-    if(this.hyper>0&&s.kick==='off')s.kick='cyan'
-    if(this.boostLamps.some(Boolean))s.boost='cyan'
+  }
+  get guidance():Record<Insert,Lamp>{
+    const s:Record<Insert,Lamp>={core:'off',warp:'off',orbit:'off',scoop:'off',shield:'off',spinner:'off',rightOrbit:'off'}
+    if(this.tilted||this.over)return s
+    s.core=this.armorLeft?'gold':'red';s.shield='cyan'
+    if(this.wizard){s.core=s.warp=s.orbit=s.scoop='gold';return s}
+    if(this.stage===0){if(this.progress%2)s.warp=s.rightOrbit='gold';else s.orbit='gold'}
+    if(this.stage===2)s[this.stageTime<=10?'warp':'spinner']='gold'
+    if(this.stage===3)s[(['orbit','scoop','warp'] as const)[this.progress]]='gold'
+    if(this.multiball)s.core=s.warp='gold'
     return s
   }
-  emit(cue: Cue, headline?: string, x?: number, y?: number, index?: number, level?: number) {
-    this.events.push({ cue, headline, x, y, index, level })
+  emit(cue:Cue,headline?:string,x?:number,y?:number,index?:number,level?:number){this.events.push({cue,headline,x,y,index,level})}
+  award(base:number,multiplied=true){
+    if(this.tilted||this.over)return
+    this.score+=Math.round(base*(multiplied?this.scoringFactor:1));this.best=Math.max(this.best,this.score)
   }
-  award(base: number, multiplied = true) {
-    if (this.tilted) return
-    this.score += base * (multiplied ? this.scoringFactor : 1)
-    this.best = Math.max(this.score, this.best)
-  }
-  tick(dt: number, live = true) {
-    const low=this.fuelLow
-    if(live&&!this.tilted)this.fuel=Math.max(0,this.fuel-dt*FUEL_PER_SECOND)
-    if(!low&&this.fuelLow)this.emit('lowFuel','燃料告急 · 寻找红色补给箭头')
-    for(const key of ['boostTime','post','save','skill','gravity','fuelTrail'] as const)this[key]=Math.max(0,this[key]-dt)
-    if(this.shieldTime>0&&(this.shieldTime=Math.max(0,this.shieldTime-dt))===0)this.kickbacks.fill(false)
-    this.tiltMeter = Math.max(0,this.tiltMeter-dt*.26)
+  tick(dt:number,live=true){
+    for(const key of ['post','skill','overdrive','coreCooldown','closeCooldown'] as const)this[key]=Math.max(0,this[key]-dt)
+    if(!this.entryPending)this.save=Math.max(0,this.save-dt)
     this.targetCooldown=this.targetCooldown.map(t=>Math.max(0,t-dt))
-    // Keep the expired reset request until physics confirms every face is clear.
-    if(this.targetReset>0)this.targetReset=Math.max(Number.EPSILON,this.targetReset-dt)
-    if (this.bumpWindow && (this.bumpWindow -= dt) <= 0) { this.bumpChain = 0; this.bumpWindow = 0 }
-    if (this.comboWindow && (this.comboWindow -= dt) <= 0) { this.combo = 0; this.comboWindow = 0 }
-  }
-  laneChange(dir: number) {
-    if (this.tilted || this.over) return
-    if (dir > 0) this.lanes.unshift(this.lanes.pop()!)
-    else this.lanes.push(this.lanes.shift()!)
-    if (!this.skill) this.skillLane = (this.skillLane+dir+3)%3
-  }
-  launch(hyper=false) {
-    if (!this.multiball) { this.save = LAUNCH_SAVE; this.skill = 9 }
-    if(hyper){this.boostLamps[0]=true;this.award(3000);this.emit('hyperLaunch','高能超载发射！推进器预充',5.1,2)}
-  }
-  refuel(x:number,y:number,index?:number) {
-    this.fuel=1;this.fuelTrail=1.2
-    this.award(700);this.advance('fuel');this.emit('fuel','燃料补给完成',x,y,index)
-  }
-  upgradeBumpers() { this.bumperTier=Math.min(4,this.bumperTier+1) }
-  shield(duration=POST_UP) {
-    this.kickbacks.fill(true);this.shieldTime=duration;this.postRequested=duration
-  }
-  lightLock() {
-    if(!this.multiball){this.lockReady=true;this.emit('clear','LOCK 已亮 · 虫洞 / 曲速斜坡锁球')}
-  }
-  // Only called after a real ball enters an eligible capture geometry.
-  lockBall() {
-    if(!this.lockLit||this.tilted||this.over)return false
-    this.lockReady=false;this.lock++
-    this.emit('lock',`锁球 ${this.lock}/2${this.lock===1?' · 准备发射下一球':''}`)
-    if(this.lock===2){
-      this.multiball=true;this.countdown=1.2;this.jackpot=0
-      this.emit('countdown','超空间多球启动！3 球出击')
+    if(this.targetReset)this.targetReset=Math.max(Number.EPSILON,this.targetReset-dt)
+    this.tiltMeter=Math.max(0,this.tiltMeter-dt*.26)
+    if(this.bumpWindow&&(this.bumpWindow=Math.max(0,this.bumpWindow-dt))===0)this.bumpChain=0
+    if(this.comboWindow&&(this.comboWindow=Math.max(0,this.comboWindow-dt))===0){this.combo=0;this.lastRoute=null}
+    if(live&&!this.tilted){
+      if(this.wizard>0){
+        this.wizard=Math.max(0,this.wizard-dt)
+        if(!this.wizard){this.stage=0;this.progress=0;this.medals=0;this.wizardRoutes.clear();this.emit('mission','星核决战结束 · 新一轮远征')}
+      }else if(this.stageTime>0){
+        this.stageTime=Math.max(0,this.stageTime-dt)
+        if(!this.stageTime){
+          if(this.stage===2){this.award(this.meteorPool);this.completeStage()}
+          else {this.progress=0;this.stageTime=35;this.emit('mission','核心破袭 · 重新集结')}
+        }
+      }
     }
+  }
+  laneChange(dir:number){
+    if(this.tilted||this.over)return
+    if(dir>0)this.lanes.unshift(this.lanes.pop()!);else this.lanes.push(this.lanes.shift()!)
+    if(!this.skill)this.skillLane=(this.skillLane+dir+3)%3
+  }
+  launch(hyper=false){
+    if(!this.multiball){this.save=LAUNCH_SAVE;this.entryPending=true;this.skill=12}
+    if(hyper){this.combo=Math.max(2,this.combo);this.maxCombo=Math.max(this.maxCombo,this.combo);this.comboWindow=8;this.award(3000);this.emit('hyperLaunch','高能发射 · COMBO ×2',5.1,2)}
+  }
+  enter(){
+    if(!this.entryPending)return
+    this.entryPending=false;this.postRequested=Math.max(this.postRequested,this.entryPost,this.save);this.entryPost=0
+  }
+  chargeRevive(amount:number){
+    if(this.reviveCharges||this.rechargeEarned||this.revivesUsed===0||this.revivesUsed>=2||this.tilted)return
+    this.reviveEnergy=Math.min(100,this.reviveEnergy+amount)
+    if(this.reviveEnergy===100){this.reviveCharges=1;this.rechargeEarned=true;this.emit('clear','应急核心充满 · 再一次翻盘')}
+  }
+  revive(){
+    if(this.tilted||this.multiball||!this.reviveCharges||this.revivesUsed>=2||this.over)return false
+    this.reviveCharges--;this.revivesUsed++;this.totalRevives++;this.reviveEnergy=0
+    this.save=5;this.entryPending=true;this.entryPost=6
+    this.emit('revive','应急复活！能量重构弹射',CORE.x,3.5)
     return true
   }
-  hit(kind: RuleHit, x: number, y: number, index = 0) {
-    if (this.tilted || this.over) return
+  closeSave(x:number,y:number){
+    if(this.closeCooldown||this.tilted)return
+    this.closeCooldown=.8;this.closeSaves++;this.chargeRevive(15);this.award(650);this.emit('closeSave','CLOSE SAVE! 险救',x,y)
+  }
+  shield(){this.kickbacks.fill(true);this.postRequested=POST_UP}
+  startMultiball(protection=MULTI_SAVE){
+    if(this.tilted||this.over)return
+    if(this.multiball){this.save=Math.max(this.save,protection);this.multiRequest=3;return}
+    this.multiball=true;this.countdown=1.2;this.multiRequest=3;this.multiProtection=protection;this.jackpot=0
+    this.emit('countdown','星核崩解 · 超新星三球倒数',CORE.x,CORE.y)
+  }
+  endMultiball(){
+    this.multiball=false;this.coreHits=0;this.targetReset=.001
+  }
+  private route(route:Route,x:number,y:number){
+    this.combo+=this.lastRoute&&this.lastRoute!==route?2:1
+    this.comboWindow=8;this.lastRoute=route;this.maxCombo=Math.max(this.maxCombo,this.combo)
+    if(this.combo>=3)this.overdrive=12
+    if(this.combo>=5)this.chargeRevive(20)
+    this.emit('combo',this.combo>=3?`FLOW COMBO ×${this.combo}`:undefined,x,y,undefined,this.combo)
+    if(this.wizard){
+      if(['orbit','ramp','core','scoop'].includes(route)){
+        this.prize(x,y,true);this.wizardRoutes.add(route)
+        if(this.wizardRoutes.size===4){this.award(250000);this.wizardRoutes.clear();this.emit('jackpot','MEGA SUPERNOVA!',x,y,undefined,2)}
+      }
+      return
+    }
+    if(this.multiball&&!this.countdown&&(route==='core'||route==='ramp'))this.prize(x,y)
+    if(this.stage===0&&(this.progress%2?route==='ramp'||route==='rightOrbit':route==='orbit')){
+      if(++this.progress===4)this.completeStage()
+    }else if(this.stage===3&&route===(['orbit','scoop','ramp'] as const)[this.progress]){
+      if(++this.progress===3)this.completeStage()
+    }else if(this.stage===2&&route==='ramp'&&this.stageTime<=10){this.award(this.meteorPool*2);this.completeStage()}
+  }
+  private prize(x:number,y:number,superPrize=false){
+    this.jackpot++;superPrize ||= this.jackpot%3===0
+    this.award(superPrize?75000:25000);this.emit('jackpot',superPrize?'SUPER JACKPOT!':'JACKPOT!',x,y,undefined,superPrize?2:1)
+  }
+  private completeStage(){
+    this.award(CAMPAIGNS[this.stage].award);this.medals|=1<<this.stage;this.campaignWins++
+    this.rank=Math.min(RANKS.length-1,this.rank+1);this.chargeRevive(40)
+    this.emit('mission',CAMPAIGNS[this.stage].title+' · 完成！',CORE.x,CORE.y)
+    this.progress=0;this.meteorPool=0
+    if(this.stage===3){this.extraBalls++;this.emit('extra','额外球已获得！');this.wizard=45;this.stageTime=0;this.startMultiball(15)}
+    else {this.stage++;this.stageTime=this.stage===1?35:this.stage===2?30:0}
+  }
+  hit(kind:RuleHit,x:number,y:number,index=0){
+    if(this.tilted||this.over)return
     if(kind==='target'){
       if(this.targetCooldown[index]>0||this.targets[index])return
       this.targetCooldown[index]=.18
     }
+    if(kind==='core'){if(this.coreCooldown)return;this.coreCooldown=.18}
     this.ballHits++
-    switch (kind) {
-      case 'bumper': {
-        const level = ++this.bumpChain
-        this.bumpWindow = 2.3
-        this.award((350+100*Math.min(8,level-1))*this.bumperTier)
-        this.emit('bumper',level===4||level===8?`缓冲器连击 ×${level}`:undefined,x,y,index,this.bumperTier)
-        this.advance('bumper');if(level>=3)this.advance('storm')
-        break
-      }
-      case 'sling':this.award(125);this.emit('sling',undefined,x,y,index);break
-      case 'spinner':this.award(180);this.emit('spinner',undefined,x,y);break
-      case 'target': {
-        const target=TARGETS[index]
-        if(target.kind==='mission'){
-          this.mission=(this.mission+1)%MISSIONS.length;this.progress=0
-          this.emit('mission','任务切换 · '+this.missionInfo.title,x,y);break
-        }
-        if(target.kind==='fuel'){this.refuel(x,y,index);break}
-        if(target.kind==='boost'){
-          this.award(900);this.emit('boost',undefined,x,y,index)
-          this.boostLamps[target.slot]=true
-          if(this.boostLamps.every(Boolean)){
-            this.boostLamps.fill(false);this.boostTime=14;this.upgradeBumpers()
-            this.award(2500,false);this.emit('clear',`缓冲器 Lv.${this.bumperTier} · 14 秒双倍得分`,x,y)
-          }
-          break
-        }
-        this.targets[index]=true;this.award(800);this.emit('target',undefined,x,y,index)
-        if(this.targets.slice(0,SHIELDS).every(Boolean)){
-          this.targetReset=2.2;this.shield();this.lightLock();this.award(4000)
+    const meteor=this.stage===2&&!this.wizard&&['bumper','spinner','target'].includes(kind)
+    if(meteor)this.meteorPool+=600
+    const award=(base:number)=>this.award(base*(meteor?3:1))
+    switch(kind){
+      case 'bumper':
+        this.bumpChain++;this.bumpWindow=2.3;award((350+100*Math.min(8,this.bumpChain-1))*this.bumperTier)
+        this.chargeRevive(5);if(++this.bumperHits%3===0)this.postRequested=POST_UP
+        this.emit('bumper',undefined,x,y,index,this.bumperTier);break
+      case 'sling':award(125);this.emit('sling',undefined,x,y,index);break
+      case 'rubber':award(85);this.emit('rubber',undefined,x,y,index);break
+      case 'target':{
+        const p=TARGETS[index]
+        if(p.kind==='armor'){
+          this.targets[index]=true;award(1500);this.chargeRevive(40);this.route('core',x,y)
+          this.emit('armor',this.armorLeft?'装甲击碎！':'核心暴露 · 再轰两下开三球',x,y,index)
+        }else{
+          award(650);this.chargeRevive(20)
+          this.shieldMask|=1<<p.slot
+          if(this.shieldMask&(this.shieldMask-1)){this.shieldMask=0;this.shield()}
+          this.emit('target',undefined,x,y,index)
         }
         break
       }
-      case 'passage':this.refuel(x,y);break
+      case 'core':
+        award(1200);this.emit('core',undefined,x,y)
+        if(this.armorLeft===0){
+          this.route('core',x,y)
+          if(this.stage===1&&!this.wizard){this.stageTime+=5;if(++this.progress===3)this.completeStage()}
+          if(!this.multiball&&++this.coreHits===2)this.startMultiball()
+        }
+        break
       case 'lane':
-        this.fuel=Math.min(1,this.fuel+.23)
-        if(this.skill&&index===this.skillLane){this.award(7500);this.emit('skill','技巧球 +7,500',x,y,index)}
+        if(this.skill&&index===this.skillLane){award(10000);this.chargeRevive(20);this.emit('skill','技巧球 +10,000',x,y,index)}
         else this.emit('lane',undefined,x,y,index)
-        this.skill=0
-        if(!this.lanes[index])this.award(650)
-        this.lanes[index]=true
+        this.skill=0;if(!this.lanes[index])award(650);this.lanes[index]=true
         if(this.lanes.every(Boolean)){
-          this.lanes.fill(false);this.multiplier=Math.min(MULTIPLIERS.length-1,this.multiplier+1);this.upgradeBumpers()
-          this.emit('clear',`得分倍率 ×${this.factor} · 缓冲器 Lv.${this.bumperTier}`,x,y)
+          this.lanes.fill(false);this.multiplier=Math.min(MULTIPLIERS.length-1,this.multiplier+1);this.postRequested=POST_UP
+          this.emit('clear',`倍率 ×${this.factor} · 防漏柱就绪`,x,y)
         }
         break
-      case 'ramp':
-        this.combo++;this.comboWindow=12;this.award(2500*this.combo)
-        this.emit('ramp',this.combo>1?`曲速连射 ×${this.combo}`:'曲速斜坡',x,y,0,this.combo)
-        if(this.multiball&&this.countdown===0){
-          this.jackpot++;const superPrize=this.jackpot%3===0
-          this.award(superPrize?50000:20000);this.emit('jackpot',superPrize?'SUPER JACKPOT!':'JACKPOT!',x,y,0,superPrize?2:1)
-          this.advance('hyperspace')
-        }
-        break
-      case 'worm':
-        this.award(3800*this.wormMultiplier);this.advance('worm')
-        this.wormMultiplier=Math.min(3,this.wormMultiplier+1)
-        this.emit('worm',`量子跃迁 ×${this.wormMultiplier}`,x,y);break
-      case 'gravity':this.award(1800);this.advance('gravity');break
-      case 'orbit':this.award(2600);this.emit('orbit','左环道 +2,600',x,y);break
-      case 'rubber':this.award(85);this.emit('rubber',undefined,x,y,index);break
-      case 'kick': {
-        this.hyper=this.hyper%5+1
-        const rewards=['+5,000 · 燃料 +2','Super Jets · 缓冲器升级','引力井涡流 · 12 秒','全能防御护盾 · 10 秒','超空间跃迁大奖']
-        this.award(this.hyper===1?5000:this.hyper*5000)
-        if(this.hyper===1)this.fuel=Math.min(1,this.fuel+.4)
-        if(this.hyper===2)this.upgradeBumpers()
-        if(this.hyper===3){this.gravity=12;this.emit('gravity','引力井启动 · 借力横扫上区',x,y)}
-        if(this.hyper===4)this.shield(10)
-        this.emit('kickCharge',`超空间 Lv.${this.hyper} · ${rewards[this.hyper-1]}`,x,y,undefined,this.hyper)
-        if(this.hyper===5){
-          this.lightLock()
-          if(this.extrasAwarded<2){this.extraBalls++;this.extrasAwarded++;this.emit('extra','额外球已获得！',x,y)}
-        }
-        break
-      }
-      case 'post':this.emit('save','中央防漏柱救球',x,y);break
-      case 'kickback':
-        if(this.kickbacks[index]){
-          this.kickbacks[index]=false;this.award(500);this.emit('save',index===0?'左外道护盾救球':'右外道护盾救球',x,y)
-        }
-        break
+      case 'spinner':
+        award(180)
+        if(this.lastRoute!=='spinner')this.route('spinner',x,y)
+        else this.comboWindow=Math.min(12,this.comboWindow+2)
+        this.emit('spinner',undefined,x,y,undefined,this.combo);break
+      case 'ramp':award(2500);this.kickbacks.fill(true);this.chargeRevive(35);this.route(kind,x,y);this.emit('ramp','左翼曲速',x,y);break
+      case 'orbit':case 'rightOrbit':award(2600);this.route(kind,x,y);this.emit('orbit',kind==='orbit'?'左环道':'右环道',x,y,index);break
+      case 'scoop':award(2000);this.chargeRevive(25);this.route(kind,x,y);this.emit('scoop','跃迁井 · 稳定回球',x,y);break
+      case 'post':this.closeSave(x,y);break
+      case 'kickback':if(this.kickbacks[index]){this.kickbacks[index]=false;this.closeSave(x,y)}break
     }
   }
-  advance(event: typeof MISSIONS[number]['event'], n = 1) {
-    const m=this.missionInfo
-    if(m.event!==event||this.fuel<=0)return
-    this.progress+=n
-    if(this.progress<m.total)return
-    this.award(m.award);this.progress=0;this.mission=(this.mission+1)%MISSIONS.length
-    this.rank=Math.min(RANKS.length-1,this.rank+1)
-    this.emit('mission',`任务完成 · ${RANKS[this.rank]} · +${(m.award*this.scoringFactor).toLocaleString('en-US')}`)
-  }
-  nudge() {
+  nudge(){
     if(this.tilted||this.over)return false
-    this.tiltMeter+=.39
-    if(this.tiltMeter>=1){
-      this.tilt=1;this.save=0;this.skill=0;this.post=this.postRequested=0
+    this.tiltMeter+=1
+    if(this.tiltMeter>=3.9){
+      this.tilt=1;this.save=this.post=this.postRequested=0;this.entryPending=false
       this.emit('tilt','TILT · 挡板停用');return false
     }
-    this.emit('nudge',this.tiltMeter>.65?'摇台警告':undefined);return true
+    this.emit('nudge',`摇台警告 ${Math.ceil(this.tiltMeter)}/3`);return true
   }
-  settle() {
+  settle(){
     this.lastBonus=this.tilted?0:this.ballHits*120*this.factor;this.award(this.lastBonus,false)
     this.lastBallPoints=this.score-this.ballStart;this.ballStart=this.score;this.ballHits=0
-    this.tilt=0;this.tiltMeter=0;this.save=0;this.skill=0;this.multiball=false;this.countdown=0
-    this.fuel=1;this.post=this.postRequested=0;this.boostTime=0;this.gravity=0
-    if(this.extraBalls>0){this.extraBalls--;this.onExtraBall=true;this.emit('extra','额外球出击 · 不消耗本球');return}
-    this.onExtraBall=false
-    this.over=this.ball===3
+    this.tilt=this.tiltMeter=this.save=this.post=this.postRequested=this.skill=0;this.entryPending=false;this.entryPost=0
+    if(this.multiball)this.endMultiball()
+    this.countdown=this.multiRequest=0;this.overdrive=this.combo=this.comboWindow=0;this.lastRoute=null
+    this.reviveCharges=1;this.reviveEnergy=this.revivesUsed=0;this.rechargeEarned=false
+    this.kickbacks=[true,false];this.shieldMask=this.bumperHits=0
+    if(this.extraBalls){this.extraBalls--;this.onExtraBall=true;this.emit('extra','额外球出击');return}
+    this.onExtraBall=false;this.over=this.ball===3
     if(!this.over)this.ball++
-    this.emit('drain',this.over?'本局结束':`上球奖励 +${this.lastBonus.toLocaleString('en-US')}`)
+    this.emit('drain',this.over?'本局结束':`下一球 · 星核与战役进度保留`)
   }
 }
