@@ -1,6 +1,7 @@
 export type XY = { x: number; y: number }
 export const RADIUS = .27
-export const BAT = { x: 2.33, y: 2.47, length: 1.85, radius: .19, rest: -.39, up: .55 }
+export const LOWER_CENTER = -.61
+export const BAT = { x: 2.335, y: 2.47, length: 1.95, radius: .19, rest: -.39, up: .55 }
 export const PLUNGER = { x: 5.10, y: 1.34 }
 export const BUMPERS = [
   { x: -2.65, y: 14.20, r: .72, color: '#55e6ff' },
@@ -9,16 +10,21 @@ export const BUMPERS = [
   { x: -.45, y: 12.45, r: .64, color: '#57e9ed' },
 ]
 export const LANES = [-2.67, -1.14, .40]
-export const TARGETS = [-3.65, -2.83, -2.01, -1.19].map((x, i) => ({ x, y: 10.18 + i * .19 }))
-export const WORM = { x: -4.27, y: 12 }
+export const TARGETS = [-2.45, -1.63, -.81, .01].map((x, i) => ({ x, y: 10.18 + i * .19 }))
+export const WORM = { x: -4.29, y: 11.95 }
+export const EXTRA_BALL_FEEDS = [
+  { x: -4.45, y: 15.55, vx: 4.6, vy: -10.1 },
+  { x: 3.23, y: 14.48, vx: -3.2, vy: -10.8 },
+  { x: 1.93, y: 17.10, vx: 2.2, vy: -8.1 },
+] as const
 export const SPINNER = { x: 2.98, y: 10.05 }
-export const RAMP_MOUTH = { x: 3.00, y: 7.94 }
-export const RAMP_END = { x: -3.43, y: 3.78 }
+export const RAMP_MOUTH = { x: 2.80, y: 7.94 }
+export const RAMP_END = { x: -4.03, y: 3.91 }
 export const RAMP_POINTS = [
-  [3, 7.94, 0], [3.09, 10.6, .71], [3.25, 13, 1.56], [3.24, 15.72, 2.26],
-  [2.42, 17.69, 2.63], [.68, 18.13, 2.78], [-1.45, 17.86, 2.83], [-3.36, 16.92, 2.8],
-  [-4.38, 14.88, 2.68], [-4.46, 11.58, 2.21], [-4.17, 8.36, 1.76], [-3.70, 6.22, 1.14],
-  [-3.43, 3.78, 0],
+  [RAMP_MOUTH.x, RAMP_MOUTH.y, 0], [3.00, 10.55, .69], [3.24, 12.56, 1.43], [3.08, 13.57, 1.81],
+  [2.38, 14.02, 1.93], [.67, 14.18, 2.01], [-1.23, 14.16, 2.00], [-3.12, 13.99, 1.98],
+  [-4.31, 13.39, 1.96], [-4.60, 11.58, 1.82], [-4.56, 8.36, 1.47], [-4.42, 6.29, 1.06],
+  [RAMP_END.x, RAMP_END.y, 0],
 ] as const
 
 export function rampAt(t: number) {
@@ -35,26 +41,50 @@ export function rampAt(t: number) {
 export type Rail = { a: XY; b: XY; r: number; kind: 'wall' | 'sling'; index?: number }
 const rail = (ax: number, ay: number, bx: number, by: number, r = .08, index?: number): Rail =>
   ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, r, kind: index === undefined ? 'wall' : 'sling', index })
+export const SHOOTER_GATE = rail(4.60,16.72,5.70,17.29,.07)
+export const LOWER = ([-1,1] as const).map((side,index) => {
+  const x=(d:number)=>LOWER_CENTER+side*d
+  const sling = [
+    {x:x(2.95),y:6.66}, {x:x(2.06),y:4.64}, {x:x(3.00),y:5.19},
+  ] as const
+  const guides = [
+    rail(x(4.02),7.03,x(4.02),4.28,.10),
+    rail(x(4.02),4.28,x(BAT.x+.49),2.70,.10),
+  ]
+  const slingRails = [
+    rail(sling[0].x,sling[0].y,sling[1].x,sling[1].y,.13,index),
+    rail(sling[1].x,sling[1].y,sling[2].x,sling[2].y),
+    rail(sling[2].x,sling[2].y,sling[0].x,sling[0].y),
+  ]
+  const outWall = rail(x(5.09),3.09,x(3.77),1.66)
+  return {side,sling,guides,slingRails,outWall}
+})
+export const LANE_LINE = 18.05
+export const laneForCharge = (power:number) => power < .33 ? 2 : power < .68 ? 1 : 0
+export const SHOOTER_ARC_START = 16.52
+export const SHOOTER_ARC_END = 18.99
+export function shooterAt(t:number,lane:number) {
+  const u=1-t, goal=LANES[lane]
+  // One tangent out of the shooter and one straight down into the lane.
+  return {
+    x:u*u*u*PLUNGER.x+3*u*u*t*4.90+3*u*t*t*goal+t*t*t*goal,
+    y:u*u*u*SHOOTER_ARC_START+3*u*u*t*19.75+3*u*t*t*19.46+t*t*t*SHOOTER_ARC_END,
+  }
+}
 export const RAILS = [
   // Outline; roof corners are true circular arcs.
   rail(-5.70, .05, -5.70, 17.86), rail(-3.83, 19.73, 3.83, 19.73), rail(5.70, 17.86, 5.70, .05),
   rail(-5.70, .05, -1.48, -.58), rail(5.70, .05, 1.48, -.58),
   // Shooter lane; the shooter mode may pass its closed return gate.
-  rail(4.48, .78, 4.48, 14.40, .09), rail(4.48, .78, 5.70, .78), rail(4.48, 14.4, 4.60, 16.72), rail(4.60, 16.72, 5.70, 17.29, .07),
+  rail(4.48, .78, 4.48, 14.40, .09), rail(4.48, .78, 5.70, .78), rail(4.48, 14.4, 4.60, 16.72), SHOOTER_GATE,
   // Upper rollover lane dividers.
   rail(-3.40, 16.45, -3.40, 18.54, .10), rail(-1.91, 16.75, -1.91, 18.78, .11),
   rail(-.37, 16.94, -.37, 18.79, .11), rail(1.15, 16.72, 1.15, 18.59, .11),
   // Mid-field static posts and orbit guides.
   rail(-5.64, 15.3, -4.92, 16.93), rail(-4.33, 13.71, -4.33, 14.11, .13),
   rail(1.40, 12.87, 1.65, 12.55, .105),
-  // Inlane guides, slings, and exits into the flippers.
-  rail(-4.66, 6.94, -4.66, 4.22, .10), rail(-4.66, 4.22, -2.85, 2.69, .10),
-  rail(3.61, 6.94, 3.64, 4.20, .10), rail(3.64, 4.20, 2.84, 2.72, .10),
-  rail(-3.72, 6.67, -2.42, 4.48, .13, 0), rail(-2.42, 4.48, -3.78, 5.15),
-  rail(-3.78, 5.15, -3.72, 6.67),
-  rail(3.01, 6.64, 1.74, 4.50, .13, 1), rail(1.74, 4.50, 3.14, 5.13),
-  rail(3.14, 5.13, 3.01, 6.64),
-  rail(-5.67, 3.03, -3.96, 1.62), rail(4.48, 3.45, 3.30, 1.76),
+  // Mirrored around the usable playfield, not around the cabinet and shooter chute.
+  ...LOWER.flatMap(({guides,slingRails,outWall})=>[...guides,...slingRails,outWall]),
 ]
 export const ARCS = [
   { x: -3.83, y: 17.86, r: 1.87, min: Math.PI / 2, max: Math.PI },

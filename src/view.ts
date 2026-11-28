@@ -8,33 +8,41 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { PALETTE, stationArtwork, SURFACE } from './art'
 import type { Pinball } from './physics'
 import type { Event } from './rules'
-import { ARCS, BAT, BUMPERS, LANES, PLUNGER, RADIUS, RAILS, RAMP_MOUTH, SPINNER, TARGETS, WORM, rampAt } from './table'
+import { ARCS, BAT, BUMPERS, LANES, LOWER, LOWER_CENTER, PLUNGER, RADIUS, RAILS, RAMP_MOUTH, SHOOTER_GATE, SPINNER, TARGETS, WORM, rampAt } from './table'
 
 const v = (x: number,y: number,h=0) => new T.Vector3(x,h,-y)
 const fromHex = (color: number) => new T.Color(color)
 const mat = (color: T.ColorRepresentation, metalness=.27,roughness=.44) => new T.MeshStandardMaterial({color,metalness,roughness})
 const lightMat = (color: T.ColorRepresentation, intensity=1.1) => new T.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:intensity, metalness:.21,roughness:.34 })
 const CAMERA = [
-  { label:'经典全景', pitch:.98, az:0, zoom:20.5, lift:9.35 },
-  { label:'街机俯角', pitch:.79, az:-.39, zoom:20.5, lift:9.5 },
-  { label:'动感追球', pitch:.92, az:.13, zoom:20.0, lift:9.3 },
+  {label:'街机俯角',pitch:52,az:0,aim:6.45},
+  {label:'经典全景',pitch:77,az:0,aim:9.05},
+  {label:'动感追球',pitch:58,az:-20,aim:7.3},
 ]
 export const CAMERA_LABELS = CAMERA.map(c=>c.label)
-export const QUALITY = [{label:'标准',scale:1},{label:'高清',scale:2},{label:'超清',scale:3}]
+export const QUALITY = [
+  {label:'标准', cap:1.25, floor:1, shadow:512},
+  {label:'高清', cap:1.75, floor:1.5, shadow:1024},
+  {label:'超清', cap:2, floor:2, shadow:2048},
+]
+const FRAME_BOUNDS = [-6.52,6.52].flatMap(x=>[-1.84,20.53].flatMap(y=>[0,-.98].map(h=>v(x,y,h))))
+const CAMERA_UP = new T.Vector3(0,1,0)
+type BallMesh = {steel:T.Mesh;shadow:T.Mesh;trail:T.Line<T.BufferGeometry,T.LineBasicMaterial>;last:T.Vector3}
 type Flash = { material: T.MeshStandardMaterial; at?:T.Vector3; heat: number; baseline: number }
 type Particle = { p: T.Vector3; d: T.Vector3; life: number; total: number; color: T.Color }
 
 export class TableView {
   readonly renderer: T.WebGLRenderer
   readonly scene = new T.Scene()
-  readonly camera = new T.OrthographicCamera()
+  readonly camera = new T.PerspectiveCamera(40,1,.1,115)
   private readonly stage = new T.Group()
   private readonly chrome = mat(0xd7e5f4,.97,.18)
   private readonly steel = mat(0x4d6592,.83,.31)
   private readonly dark = mat(0x151e34,.59,.41)
-  private readonly ballMat = mat(0xf0f4ff,.98,.095)
+  private readonly ballMat = mat(0xe0f0ff,.91,.114)
   private readonly railCore = mat(0x859bb5,.77,.32)
-  private readonly balls = new Map<number,{steel:T.Mesh;shadow:T.Mesh}>()
+  private readonly balls = new Map<number,BallMesh>()
+  private readonly key = new T.DirectionalLight(0xf7e7ca,2.23)
   private readonly batMeshes: T.Group[] = []
   private readonly bumperFlashes: Flash[] = []
   private readonly bumperCaps: T.Group[] = []
@@ -47,6 +55,7 @@ export class TableView {
   private readonly wormRings: T.Mesh[] = []
   private readonly spinner = new T.Group()
   private readonly spring = new T.Group()
+  private readonly shooterGate = new T.Group()
   private readonly exhaust: Flash[] = []
   private readonly lightPool = [new T.PointLight(0xffffff,0,3.5,2),new T.PointLight(0xffffff,0,3.5,2)]
   private readonly sparks: Particle[] = []
@@ -69,6 +78,7 @@ export class TableView {
   private cameraIndex = 0
   private qualityIndex = 1
   private bloom = true
+  private cameraChange = 0
 
   constructor(private readonly host: HTMLElement) {
     this.renderer = new T.WebGLRenderer({ antialias:true, alpha:false, powerPreference:'high-performance' })
@@ -88,7 +98,7 @@ export class TableView {
     env.dispose(); pmrem.dispose()
 
     const fill = new T.HemisphereLight(0xdfeafa,0x333959,1.37)
-    const key = new T.DirectionalLight(0xf7ecda,2.23)
+    const key = this.key
     key.position.set(-5,13,0)
     key.target.position.set(0,0,-10)
     key.castShadow = true
@@ -98,6 +108,22 @@ export class TableView {
     const rim = new T.DirectionalLight(0x72a6ff,1.15)
     rim.position.set(7,9,-20)
     this.scene.add(fill,key,key.target,rim,...this.lightPool)
+    // Keep specular rails sharp: the neon inserts, not chrome reflections, drive bloom.
+    this.chrome.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+        float reflectedPeak = max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b));
+        outgoingLight *= min(1.0, 1.32 / max(0.001, reflectedPeak));
+        #include <opaque_fragment>
+      `)
+    }
+    this.ballMat.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+        outgoingLight *= mix(vec3(.36, .46, .61), vec3(1.12, 1.03, .91), smoothstep(-.62, .46, normal.y));
+        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.3);
+        outgoingLight += vec3(.10, .33, .43) * rim;
+        #include <opaque_fragment>
+      `)
+    }
 
     const shadowCanvas=document.createElement('canvas');shadowCanvas.width=64;shadowCanvas.height=64
     const shade=shadowCanvas.getContext('2d')!, blur=shade.createRadialGradient(32,32,4,32,32,32)
@@ -118,10 +144,10 @@ export class TableView {
 
     const target = new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType})
     // MSAA is also applied when the post-processing pipeline bypasses the default framebuffer.
-    target.samples = Math.min(2,this.renderer.capabilities.maxSamples)
+    target.samples = Math.min(4,this.renderer.capabilities.maxSamples)
     this.composer = new EffectComposer(this.renderer,target)
     this.composer.addPass(new RenderPass(this.scene,this.camera))
-    this.bloomPass = new UnrealBloomPass(new T.Vector2(1,1),.24,.08,2.45)
+    this.bloomPass = new UnrealBloomPass(new T.Vector2(1,1),.32,.30,1.28)
     this.composer.addPass(this.bloomPass)
     this.composer.addPass(new OutputPass())
     this.resizeObserver = new ResizeObserver(()=>this.resize())
@@ -131,14 +157,25 @@ export class TableView {
 
   preferences(camera: number, quality: number, bloom: boolean) {
     const resized = quality !== this.qualityIndex || bloom !== this.bloom
+    if(camera!==this.cameraIndex)this.cameraChange=.93
     this.cameraIndex = camera; this.qualityIndex = quality; this.bloom = bloom
     if (resized) this.resize()
   }
   get pixelRatio() { return this.renderer.getPixelRatio() }
+  get shadowSize() { return this.key.shadow.mapSize.x }
+  get cameraMoving() { return this.cameraChange>0 }
   private resize() {
     this.width = Math.max(1,this.host.clientWidth); this.height = Math.max(1,this.host.clientHeight)
     const native = Math.max(1,window.devicePixelRatio)
-    const ratio = this.qualityIndex === 0 ? Math.min(1.35,native) : Math.min(QUALITY[this.qualityIndex].scale,Math.max(this.qualityIndex===1 ? 1.35 : 2.5,native))
+    const preset=QUALITY[this.qualityIndex]
+    const ratio = Math.min(preset.cap,Math.max(preset.floor,native))
+    const shadow=this.key.shadow
+    if(shadow.mapSize.x!==preset.shadow) {
+      shadow.map?.dispose();shadow.map=null;shadow.mapSize.setScalar(preset.shadow)
+      this.renderer.shadowMap.needsUpdate=true
+    }
+    this.camera.aspect=this.width/this.height
+    this.camera.updateProjectionMatrix()
     this.renderer.setPixelRatio(ratio)
     this.renderer.setSize(this.width,this.height,false)
     if (this.bloom) { this.composer.setPixelRatio(ratio); this.composer.setSize(this.width,this.height) }
@@ -227,7 +264,9 @@ export class TableView {
   }
 
   private buildRails() {
-    RAILS.forEach(({a,b,r,index},i)=>{
+    RAILS.forEach((rail,i)=>{
+      if(rail===SHOOTER_GATE)return
+      const {a,b,r,index}=rail
       const outer=i<5
       const h=outer?.41:.25
       const foot = outer ? .11 : r*.86
@@ -241,6 +280,11 @@ export class TableView {
         this.disc(x,y,h+.075,foot*.82,.042,this.chrome)
       }
     })
+    const {a,b}=SHOOTER_GATE
+    this.shooterGate.position.copy(v(a.x,a.y,.30))
+    this.stage.add(this.shooterGate)
+    this.disc(a.x,a.y,.17,.095,.34,this.steel)
+    this.rod(v(0,0),v(b.x-a.x,b.y-a.y),.06,this.chrome,this.shooterGate,false)
     for(const a of ARCS) {
       const path = (h:number) => Array.from({length:21},(_,i)=>{
         const q = a.min+(a.max-a.min)*i/20
@@ -269,8 +313,8 @@ export class TableView {
     })
     LANES.forEach(x=>{
       const f=this.flash(PALETTE.amber,x,18.35,.3,.22)
-      this.box(x,18.22,.025,.72,.25,.06,this.dark)
-      this.box(x,18.23,.06,.51,.11,.061,f.material,this.stage,false)
+      this.box(x,18.64,.025,.72,.25,.06,this.dark)
+      this.box(x,18.65,.06,.51,.11,.061,f.material,this.stage,false)
       this.laneFlashes.push(f)
     })
     TARGETS.forEach((p,i)=>{
@@ -293,11 +337,11 @@ export class TableView {
     this.rod(v(-.63,0,0),v(.63,0,0),.061,this.chrome,this.spinner)
     this.box(0,0,0,.68,.062,.54,this.steel,this.spinner)
     this.box(0,-.04,0,.54,.037,.37,lightMat(PALETTE.amber,.88),this.spinner,false)
-    for(const sign of [-1,1]) {
+    for(const {side:sign,sling} of LOWER) {
       this.disc(spin.x+sign*.65,spin.y,.46,.09,.92,this.chrome)
-      const x=sign===-1?-3.2:2.55
+      const x=(sling[0].x+sling[1].x+sling[2].x)/3
       const f=this.flash(sign===-1?PALETTE.pink:PALETTE.cyan,x,5.72,.72,.53,true)
-      const points=sign<0?[[-3.67,6.48],[-2.55,4.61],[-3.72,5.15]]:[[3.02,6.45],[1.87,4.64],[3.04,5.17]]
+      const points=sling.map(p=>[T.MathUtils.lerp(p.x,x,.08),T.MathUtils.lerp(p.y,5.6,.08)])
       const shape=new T.Shape();points.forEach(([a,b],i)=>i?shape.lineTo(a,b):shape.moveTo(a,b))
       shape.closePath()
       const geo=new T.ExtrudeGeometry(shape,{depth:.09,bevelEnabled:true,bevelSegments:2,bevelSize:.043,bevelThickness:.05})
@@ -305,17 +349,17 @@ export class TableView {
       this.rod(v(points[0][0],points[0][1],.48),v(points[1][0],points[1][1],.48),.052,f.material,this.stage,false)
       this.disc(x,5.68,.49,.12,.057,f.material)
       this.slings.push(f)
-      const root=new T.Group(); root.position.copy(v(sign*BAT.x,BAT.y,.27));this.stage.add(root)
+      const root=new T.Group(); root.position.copy(v(LOWER_CENTER+sign*BAT.x,BAT.y,.27));this.stage.add(root)
       const dir=-sign, arm=lightMat(sign<0?0xe5b06f:0xf4c77e,.44)
-      this.disc(sign*BAT.x,BAT.y,.066,.36,.13,this.steel)
+      this.disc(LOWER_CENTER+sign*BAT.x,BAT.y,.066,.36,.13,this.steel)
       this.disc(0,0,.008,.25,.27,arm,root,.24)
       this.disc(dir*BAT.length,0,.012,BAT.radius,.25,arm,root,.166)
       this.box(dir*BAT.length/2,0,.012,BAT.length,.38,.245,arm,root)
       this.box(dir*.91,0,.151,1.47,.17,.043,this.chrome,root)
       this.disc(0,0,.16,.12,.055,this.dark,root)
       this.batMeshes.push(root)
-      const exhaust=this.flash(sign<0?PALETTE.cyan:PALETTE.pink,sign*1.71,.94,.28,.36)
-      this.box(sign*1.71,.94,.061,.95,.07,.078,exhaust.material,this.stage,false)
+      const exhaust=this.flash(sign<0?PALETTE.cyan:PALETTE.pink,LOWER_CENTER+sign*1.71,.94,.28,.36)
+      this.box(LOWER_CENTER+sign*1.71,.94,.061,.95,.07,.078,exhaust.material,this.stage,false)
       this.exhaust.push(exhaust)
     }
     this.spring.position.copy(v(PLUNGER.x,1.03,.24));this.stage.add(this.spring)
@@ -346,8 +390,8 @@ export class TableView {
       return {p,x:-(b.y-a.y)/length,y:(b.x-a.x)/length}
     }
     for(let i=0;i<=n;i++) {
-      const {p,x,y}=edges(i/n)
-      ;[-.27,.27,-.47,.47].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
+      const t=i/n, {p,x,y}=edges(t), flare=Math.max(0,1-t/.095)
+      ;[-.27,.27,-.47-flare*.42,.47+flare*.42].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
     }
     rails.forEach((r,i)=>this.tube(r,i<2?.057:.041,i<2?this.chrome:this.railCore,false,196))
     for(let i=0;i<=28;i++) {
@@ -357,9 +401,12 @@ export class TableView {
         this.rod(v(p.x+x*d*.44,p.y+y*d*.44,p.z+.018),v(p.x+x*d*.47,p.y+y*d*.47,p.z+.38),.033,this.chrome)
       }
       if(i%5===3) {
-        const d=i<10?1:-1
-        this.rod(v(p.x+x*d*.48,p.y+y*d*.48,.1),v(p.x+x*d*.44,p.y+y*d*.44,p.z+.10),.075,this.steel)
-        this.disc(p.x+x*d*.48,p.y+y*d*.48,.08,.16,.14,this.steel)
+        const preferred=i<10?1:-1
+        const d=[preferred,-preferred].find(side=>BUMPERS.every(b=>Math.hypot(p.x+x*side*.48-b.x,p.y+y*side*.48-b.y)>b.r+.23))
+        if(d!==undefined) {
+          this.rod(v(p.x+x*d*.48,p.y+y*d*.48,.1),v(p.x+x*d*.44,p.y+y*d*.44,p.z+.10),.075,this.steel)
+          this.disc(p.x+x*d*.48,p.y+y*d*.48,.08,.16,.14,this.steel)
+        }
       }
       if(i%2===0) {
         const f=this.flash(i<11?PALETTE.cyan:i<21?PALETTE.lilac:PALETTE.pink,p.x,p.y,p.z+.35,.53)
@@ -368,7 +415,7 @@ export class TableView {
       }
     }
     for(const d of [-1,1]) {
-      const x=RAMP_MOUTH.x+d*.60
+      const x=RAMP_MOUTH.x+d*.99
       const f=this.flash(PALETTE.cyan,x,RAMP_MOUTH.y,.68,1.25,true)
       this.disc(x,RAMP_MOUTH.y,.23,.16,.44,this.chrome)
       this.disc(x,RAMP_MOUTH.y,.48,.125,.12,f.material)
@@ -414,24 +461,42 @@ export class TableView {
 
   render(game: Pinball,dt:number) {
     this.viewTime+=dt
+    this.cameraChange=Math.max(0,this.cameraChange-dt)
     const time=this.viewTime, rules=game.rules
     const attack=rules.multiball ? .5+.5*Math.sin(time*10) : 0
     for(const b of game.balls) {
       let m=this.balls.get(b.id)
       if(!m){
-        m={steel:this.mesh(this.ballGeometry,this.ballMat,0,0,0,this.stage,false),shadow:this.mesh(this.shadowGeometry,this.blobMaterial,0,0,.012,this.stage,false)}
+        const ribbon=new T.BufferGeometry()
+        ribbon.setAttribute('position',new T.BufferAttribute(new Float32Array(9),3).setUsage(T.DynamicDrawUsage))
+        ribbon.setAttribute('color',new T.Float32BufferAttribute([.38,.75,1,.9,.22,.55,.95,.45,.08,.20,.4,0],4))
+        const streak=new T.Line(ribbon,new T.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,blending:T.AdditiveBlending}))
+        streak.frustumCulled=false;this.stage.add(streak)
+        m={steel:this.mesh(this.ballGeometry,this.ballMat,0,0,0,this.stage,false),shadow:this.mesh(this.shadowGeometry,this.blobMaterial,0,0,.012,this.stage,false),trail:streak,last:v(b.x,b.y,RADIUS+b.z+.026)}
         this.balls.set(b.id,m)
       }
       const trail=b.mode==='ready' ? game.charge*.27:0
       m.steel.position.copy(v(b.x,b.y-trail,Math.max(-.33,b.z)+RADIUS+.026))
       m.shadow.position.copy(v(b.x+b.z*.26,b.y-trail-.13*b.z,.019))
       m.shadow.scale.setScalar(1+b.z*.24);m.shadow.visible=b.mode!=='worm'
+      const movement=m.last.clone().sub(m.steel.position)
+      const speed=movement.length()/Math.max(dt,1/120)
+      m.trail.visible=b.mode!=='ready'&&b.mode!=='worm'&&speed>12&&movement.length()<4
+      if(m.trail.visible) {
+        const head=m.steel.position, tail=movement.setLength(Math.min(1.10,(speed-10)*.036))
+        const positions=m.trail.geometry.attributes.position
+        for(let i=0;i<3;i++)positions.setXYZ(i,head.x+tail.x*i/2,head.y+tail.y*i/2,head.z+tail.z*i/2)
+        positions.needsUpdate=true;m.trail.material.opacity=Math.min(.73,(speed-11)*.047)
+      }
+      m.last.copy(m.steel.position)
     }
-    this.balls.forEach((m,id)=>{if(!game.balls.some(b=>b.id===id)){this.stage.remove(m.steel,m.shadow);this.balls.delete(id)}})
+    this.balls.forEach((m,id)=>{if(!game.balls.some(b=>b.id===id)){this.stage.remove(m.steel,m.shadow,m.trail);m.trail.geometry.dispose();m.trail.material.dispose();this.balls.delete(id)}})
     this.batMeshes.forEach((m,i)=>m.rotation.y=game.bats[i].angle*(i===0?1:-1))
     this.spring.scale.z=1-game.charge*.57
     this.spring.position.z=-1.03+game.charge*.32
     this.spinner.rotation.x=game.spinner
+    const gateOpen=game.balls.some(b=>b.mode==='shooter'&&b.y>13.8 || b.mode==='orbit'&&b.t<.34)
+    this.shooterGate.rotation.z=T.MathUtils.damp(this.shooterGate.rotation.z,gateOpen?1.37:0,35,dt)
     const lights: {flash:Flash; strength:number}[] = []
     const update=(f:Flash,active=0)=>{
       f.heat*=Math.exp(-dt*4.65)
@@ -472,19 +537,28 @@ export class TableView {
     }
     this.sparkData.attributes.position.needsUpdate=true;this.sparkData.attributes.color.needsUpdate=true
     this.sparkData.setDrawRange(0,j)
-    const camera=CAMERA[this.cameraIndex], follow=this.cameraIndex===2?game.balls.find(b=>b.mode==='play'||b.mode==='ramp'):undefined
+    const setting=CAMERA[this.cameraIndex]
+    const follow=this.cameraIndex===2?game.balls.find(b=>b.mode==='play'||b.mode==='ramp'):undefined
     this.shake*=Math.exp(-dt*12)
-    const target=v(follow?follow.x*.20:0,camera.lift+(follow?(follow.y-9)*.26:0))
+    const target=v(follow?T.MathUtils.clamp((follow.x-LOWER_CENTER)*.14,-.70,.70):0,
+      setting.aim+(follow?T.MathUtils.clamp((follow.y-9)*.10,-.8,.8):0))
+    const pitch=T.MathUtils.degToRad(setting.pitch),az=T.MathUtils.degToRad(setting.az)
+    const back=new T.Vector3(Math.sin(az)*Math.cos(pitch),Math.sin(pitch),Math.cos(az)*Math.cos(pitch))
+    const right=new T.Vector3().crossVectors(CAMERA_UP,back).normalize(), up=new T.Vector3().crossVectors(back,right)
+    const half=Math.tan(T.MathUtils.degToRad(this.camera.fov/2))
+    let distance=0
+    for(const corner of FRAME_BOUNDS) {
+      const relative=corner.clone().sub(target)
+      const margin=Math.max(Math.abs(relative.dot(right))/(half*this.camera.aspect*.94),Math.abs(relative.dot(up))/(half*.94))
+      distance=Math.max(distance,relative.dot(back)+margin)
+    }
     target.x+=Math.sin(time*74)*this.shake
     target.y+=Math.cos(time*63)*this.shake*.38
-    const eye=target.clone().add(new T.Vector3(Math.sin(camera.az)*13,Math.sin(camera.pitch)*29,Math.cos(camera.pitch)*29))
+    const eye=target.clone().addScaledVector(back,distance)
     if(!this.eye.lengthSq()){this.aim.copy(target);this.eye.copy(eye)}
     const damp=1-Math.exp(-dt*(this.cameraIndex===2?5.8:8))
     this.aim.lerp(target,damp);this.eye.lerp(eye,damp)
     this.camera.position.copy(this.eye);this.camera.lookAt(this.aim)
-    const aspect=this.width/this.height,h=Math.max(camera.zoom,13.4/aspect)
-    this.camera.left=-h*aspect*.5;this.camera.right=h*aspect*.5
-    this.camera.top=h*.5;this.camera.bottom=-h*.5;this.camera.near=.1;this.camera.far=115;this.camera.updateProjectionMatrix()
     if(this.bloom)this.composer.render(dt);else this.renderer.render(this.scene,this.camera)
   }
 }

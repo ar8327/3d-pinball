@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { sweepArc, sweepCapsule, sweepCircle } from './collision'
+import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import { batPose, Pinball, STEP } from './physics'
+import type { Rail, XY } from './table'
 import type { Ball } from './physics'
 import { Rules } from './rules'
-import { ARCS, BAT, BUMPERS, LANES, MISSIONS, MULTIPLIERS, PLUNGER, RADIUS, RAMP_END, RAMP_MOUTH, TARGETS, WORM, rampAt } from './table'
+import { ARCS, BAT, BUMPERS, EXTRA_BALL_FEEDS, LANES, LANE_LINE, LOWER, LOWER_CENTER, MISSIONS, MULTIPLIERS, PLUNGER, RAILS, RADIUS, RAMP_END, RAMP_MOUTH, SPINNER, TARGETS, WORM, rampAt } from './table'
 
 const advance = (p:Pinball,sec:number) => { for(let i=0;i<Math.round(sec/STEP);i++)p.step() }
 function setBall(g:Pinball,x:number,y:number,vx:number,vy:number): Ball {
@@ -32,7 +33,7 @@ describe('连续碰撞',()=>{
     expect(corner.y).toBeLessThan(19.41)
     for(const side of [0,1] as const){
       const game=new Pinball(), sign=side===0?1:-1
-      const b=setBall(game,-sign*(BAT.x-.89),BAT.y+1.59,0,-41)
+      const b=setBall(game,LOWER_CENTER-sign*(BAT.x-.89),BAT.y+1.59,0,-41)
       game.bats[side].angle=BAT.up;game.flip(side,true)
       advance(game,.03)
       expect(-sign*b.vx).toBeGreaterThan(17)
@@ -60,7 +61,7 @@ describe('连续碰撞',()=>{
   })
   it('长按能接住慢球，松开后恢复下落',()=>{
     const game=new Pinball()
-    const b=setBall(game,-BAT.x+.19,BAT.y+.71,0,-.4)
+    const b=setBall(game,LOWER_CENTER-BAT.x+.19,BAT.y+.71,0,-.4)
     game.bats[0].angle=BAT.up;game.flip(0,true)
     advance(game,1.8)
     expect(b.cradle).toBeGreaterThan(1)
@@ -114,8 +115,10 @@ describe('从机关到任务',()=>{
     const game=new Pinball(), b=setBall(game,RAMP_MOUTH.x,RAMP_MOUTH.y-.07,0,16)
     advance(game,.02)
     expect(b.mode).toBe('ramp')
+    expect(game.spinRate).toBe(0)
     advance(game,1.4)
-    expect(b.z).toBeGreaterThan(2)
+    expect(b.z).toBeGreaterThan(1.82)
+    expect(b.z).toBeLessThan(2.10)
     expect(b.x).toBeCloseTo(rampAt(b.t).x,5)
     expect(game.spinner).toBeGreaterThan(2*Math.PI)
     expect(game.rules.events.some(e=>e.cue==='spinner')).toBe(true)
@@ -234,5 +237,122 @@ describe('确定性压力路径',()=>{
     expect(forceMulti).toBeGreaterThan(0)
     expect(active).toBeGreaterThan(12000)
     expect(total+game.rules.score).toBeGreaterThan(15000)
+  })
+})
+
+const gapToRail = (p:XY,q:Rail) => {
+  const near=closest(p.x,p.y,q.a.x,q.a.y,q.b.x,q.b.y)
+  return Math.hypot(p.x-near.x,p.y-near.y)-q.r
+}
+// Both capsule segments are disjoint; the shortest centerline distance lies at an endpoint.
+const minGap = (a:Rail,b:Rail) =>
+  Math.min(gapToRail(a.a,b)-a.r,gapToRail(a.b,b)-a.r,gapToRail(b.a,a)-b.r,gapToRail(b.b,a)-b.r)
+
+function aimedShot(side:0|1,point:number,vx:number) {
+  const game=new Pinball(), angle=BAT.rest
+  const {a,b,dir}=batPose(side,angle), qx=a.x+(b.x-a.x)*point,qy=a.y+(b.y-a.y)*point
+  const ball=setBall(game,qx-dir*Math.sin(angle)*.50,qy+Math.cos(angle)*.50,vx,-11)
+  game.flip(side,true)
+  return {game,ball}
+}
+
+describe('精修回归',()=>{
+  it('两内道和两外道满足实体净宽，球沿两侧内道滚入挡板击球区',()=>{
+    for(const [i,{side,guides,slingRails,outWall}] of LOWER.entries()){
+      const outer=i===0?RAILS[0]:RAILS[5]
+      for(const guide of guides){
+        for(const sling of slingRails)expect(minGap(guide,sling)).toBeGreaterThanOrEqual(.72)
+        for(const border of [outer,outWall])expect(minGap(guide,border)).toBeGreaterThanOrEqual(.68)
+      }
+      const game=new Pinball(), ball=setBall(game,LOWER_CENTER+side*3.51,6.2,0,-3.6)
+      const {a,b}=batPose(i as 0|1,BAT.rest)
+      let arrived=false
+      for(let k=0;k<520;k++){
+        game.step()
+        const p=closest(ball.x,ball.y,a.x,a.y,b.x,b.y)
+        if(ball.y>BAT.y&&p.t>.25&&p.t<.94&&Math.hypot(ball.x-p.x,ball.y-p.y)<=.47){arrived=true;break}
+      }
+      expect(arrived,'内道 '+side).toBe(true)
+      expect(game.rules.events.some(e=>e.cue==='sling')).toBe(false)
+    }
+    const gap=batPose(1,BAT.rest).b.x-batPose(0,BAT.rest).b.x-2*BAT.radius
+    expect(gap).toBeCloseTo(.68,2)
+  })
+  it('左挡板跨台直打进入曲速斜坡，实测入射比超过旧阈值',()=>{
+    const {game,ball}=aimedShot(0,1.01,1.5)
+    for(let i=0;i<125&&ball.mode==='play';i++)game.step()
+    expect(ball.mode).toBe('ramp')
+    expect(ball.vx/ball.vy).toBeGreaterThan(.57)
+    expect(ball.vx/ball.vy).toBeLessThan(.95)
+    expect(game.rules.events.filter(e=>['bumper','sling','target'].includes(e.cue))).toEqual([])
+    expect(game.rules.combo).toBe(1)
+  })
+  it('右挡板不经落靶正面可直接击进虫洞',()=>{
+    const {game,ball}=aimedShot(1,.985,0)
+    advance(game,.26)
+    expect(ball.mode).toBe('worm')
+    expect(game.rules.targets).toEqual([false,false,false,false])
+  })
+  it('地面经过旋转门不触发，只有高架上行到门才转动',()=>{
+    const game=new Pinball(), ball=setBall(game,SPINNER.x,SPINNER.y-.25,0,11)
+    advance(game,.08)
+    expect(ball.y).toBeGreaterThan(SPINNER.y)
+    expect(game.spinRate).toBe(0)
+    expect(game.spinner).toBe(0)
+    setBall(game,RAMP_MOUTH.x,RAMP_MOUTH.y-.07,0,17)
+    for(let i=0;i<500&&ball.y<SPINNER.y;i++)game.step()
+    expect(ball.mode).toBe('ramp')
+    expect(game.spinRate).toBeGreaterThan(55)
+  })
+  it('多球实际生成前检查障碍物净空和已有球；首选被占用时会换位置',()=>{
+    for(const p of EXTRA_BALL_FEEDS){
+      expect(Math.min(...RAILS.map(rail=>gapToRail(p,rail)))).toBeGreaterThan(RADIUS+.17)
+      for(const {x,y,r} of BUMPERS)expect(Math.hypot(p.x-x,p.y-y)-r).toBeGreaterThan(RADIUS+.17)
+      for(const {x,y} of TARGETS)expect(Math.hypot(p.x-x,p.y-y)).toBeGreaterThan(RADIUS+.53)
+    }
+    for(const blocked of [false,true]){
+      const game=new Pinball();game.start()
+      if(blocked)Object.assign(game.balls[0],{x:EXTRA_BALL_FEEDS[0].x,y:EXTRA_BALL_FEEDS[0].y})
+      game.rules.startMultiball()
+      const ids=new Set([game.balls[0].id])
+      let generated=0
+      for(let i=0;i<390;i++){
+        game.step()
+        for(const b of game.balls.filter(b=>!ids.has(b.id))){
+          expect(EXTRA_BALL_FEEDS.some(p=>b.x===p.x&&b.y===p.y)).toBe(true)
+          expect(game.balls.every(q=>q===b||Math.hypot(b.x-q.x,b.y-q.y)>2*RADIUS+.15)).toBe(true)
+          generated++;ids.add(b.id)
+        }
+      }
+      expect(generated).toBe(2)
+    }
+  })
+  it.each([[.20,2],[.5,1],[.89,0]])('力度 %s 滚入通道 %s 后才计分，并避开顶弧与隔板',(power,lane)=>{
+    const game=new Pinball();game.rules.skillLane=lane
+    game.plunger(true);advance(game,1.14*power);game.plunger(false)
+    const b=game.balls[0]
+    let crossed=false
+    for(let i=0;i<1050;i++){
+      game.step()
+      if(b.mode==='orbit'){
+        expect(b.y+RADIUS+.08).toBeLessThanOrEqual(19.73)
+        for(const arc of ARCS) {
+          const angle=Math.atan2(b.y-arc.y,b.x-arc.x)
+          if(angle>=arc.min&&angle<=arc.max)expect(Math.hypot(b.x-arc.x,b.y-arc.y)+RADIUS+.075).toBeLessThanOrEqual(arc.r)
+        }
+        for(const divider of RAILS.slice(9,13))expect(gapToRail(b,divider)).toBeGreaterThanOrEqual(RADIUS)
+        expect(game.rules.score).toBe(0)
+      }
+      if(b.mode==='play'&&b.y>LANE_LINE)expect(game.rules.score).toBe(0)
+      if(game.rules.score){
+        expect(b.y).toBeLessThanOrEqual(LANE_LINE)
+        expect(b.x).toBeCloseTo(LANES[lane],3)
+        expect(game.rules.lanes).toEqual([0,1,2].map(i=>i===lane))
+        expect(game.rules.events.find(e=>e.cue==='skill')?.index).toBe(lane)
+        expect(game.rules.score).toBe(8150)
+        crossed=true;break
+      }
+    }
+    expect(crossed).toBe(true)
   })
 })

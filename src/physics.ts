@@ -1,14 +1,14 @@
 import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import type { Hit } from './collision'
 import { Rules } from './rules'
-import { ARCS, BAT, BUMPERS, LANES, PLUNGER, RADIUS, RAILS, RAMP_END, RAMP_MOUTH, SPINNER, TARGETS, WORM, rampAt } from './table'
+import { ARCS, BAT, BUMPERS, EXTRA_BALL_FEEDS, LANES, LANE_LINE, LOWER_CENTER, PLUNGER, RADIUS, RAILS, RAMP_END, RAMP_MOUTH, SPINNER, TARGETS, WORM, SHOOTER_ARC_START, rampAt, shooterAt, laneForCharge } from './table'
 
 export const STEP = 1/600
 const GRAVITY = 9.8, MAX_SPEED = 41
 const FLIP_RATE = 33, RETURN_RATE = 17
 const lerp = (a: number,b: number,t: number) => a+(b-a)*t
 export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'worm'
-export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number }
+export type Ball = { id: number; x: number; y: number; z: number; vx: number; vy: number; mode: Mode; t: number; duration: number; cooldown: number; lane: number; idle: number; cradle: number; rampEntry:number }
 type Contact = Hit & { type: 'rail' | 'arc' | 'bumper' | 'bat' | 'target'; i: number }
 type Side = 0 | 1
 type Paddle = { angle: number; omega: number; held: boolean }
@@ -16,7 +16,7 @@ const apron = { x: 5.97, y: 20 }
 
 export function batPose(side: Side, angle: number) {
   const dir = side === 0 ? 1 : -1
-  const a = { x: -BAT.x*dir, y: BAT.y }
+  const a = { x: LOWER_CENTER-BAT.x*dir, y: BAT.y }
   return { a, b: { x: a.x + Math.cos(angle)*BAT.length*dir, y: a.y + Math.sin(angle)*BAT.length }, dir }
 }
 
@@ -46,19 +46,20 @@ export class Pinball {
   constructor(best = 0) { this.rules = new Rules(best); this.serve() }
 
   private ball(x: number,y: number,vx: number,vy: number,mode: Mode = 'play'): Ball {
-    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0 }
+    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0 }
   }
   private serve() {
     this.balls.push(this.ball(PLUNGER.x,PLUNGER.y,0,0,'ready'))
   }
   start() { this.started = true; this.paused = false }
   flip(side: Side, down: boolean) {
+    if (down && !this.started && !this.paused && !this.rules.over) this.start()
     const flip = this.bats[side]
     if (flip.held === down) return
     flip.held = down
     if (!this.started || this.paused || this.rules.tilted || this.rules.over) return
     if (down) { this.flips[side]++; this.rules.laneChange(side === 0 ? -1 : 1) }
-    this.rules.emit(down ? 'flip' : 'release', undefined, side === 0 ? -BAT.x : BAT.x, BAT.y, side)
+    this.rules.emit(down ? 'flip' : 'release', undefined, batPose(side,flip.angle).a.x, BAT.y, side)
   }
   plunger(down: boolean) {
     if (down) {
@@ -71,7 +72,7 @@ export class Pinball {
       const b = this.balls.find(b=>b.mode === 'ready')
       if (!b || this.paused) { this.charge = 0; return }
       const power = this.charge
-      b.mode = 'shooter'; b.vy = 23 + 17*power; b.lane = power < .33 ? 0 : power < .68 ? 1 : 2
+      b.mode = 'shooter'; b.vy = 23 + 17*power; b.lane = laneForCharge(power)
       this.charge = 0; this.launches++
       this.rules.launch()
       this.rules.emit('launch',undefined,b.x,b.y,undefined,power)
@@ -115,9 +116,12 @@ export class Pinball {
       this.rules.serveExtras = false; this.spare = Math.max(0,3-this.balls.length); this.spareDelay = .16
     }
     if (this.spare > 0 && (this.spareDelay -= STEP) <= 0) {
-      const left = this.spare-- === 2
-      this.balls.push(this.ball(left ? -3.9 : 2.4,left ? 15.38 : 14.2,left ? 5.3 : -5.2,left ? -10 : -9.8))
-      this.spareDelay = .36
+      const preferred = this.spare === 2 ? 0 : 1
+      const p = [EXTRA_BALL_FEEDS[preferred],EXTRA_BALL_FEEDS[1-preferred],EXTRA_BALL_FEEDS[2]]
+        .find(p=>this.balls.every(b=>b.z>RADIUS*2 || Math.hypot(p.x-b.x,p.y-b.y)>RADIUS*2+.16))
+      if(p) {
+        this.balls.push(this.ball(p.x,p.y,p.vx,p.vy)); this.spare--; this.spareDelay = .36
+      } else this.spareDelay = .065
     }
   }
   private move(b: Ball) {
@@ -125,19 +129,22 @@ export class Pinball {
     if (b.mode === 'ready') return
     if (b.mode === 'shooter') {
       b.y += b.vy*STEP
-      if (b.y >= 16.52) { b.mode = 'orbit'; b.t = 0; b.duration = .39+.13*(2-b.lane) }
+      if (b.y >= SHOOTER_ARC_START) { b.y=SHOOTER_ARC_START; b.mode = 'orbit'; b.t = 0; b.duration = .38+.105*(2-b.lane) }
       return
     }
     if (b.mode === 'orbit') {
-      const t = Math.min(1,b.t += STEP/b.duration), u = 1-t, goal = LANES[b.lane]
-      b.x = u*u*u*PLUNGER.x + 3*u*u*t*5.2 + 3*u*t*t*goal + t*t*t*goal
-      b.y = u*u*u*16.52 + 3*u*u*t*20.6 + 3*u*t*t*19.98 + t*t*t*19.02
-      if (t === 1) { b.mode = 'play'; b.vx = 0; b.vy = -7.3; this.rules.hit('lane',b.x,18.05,b.lane); b.cooldown = .55 }
+      const t = b.t = Math.min(1,b.t+STEP/b.duration)
+      const p=shooterAt(t,b.lane)
+      b.x=p.x; b.y=p.y
+      if (t === 1) { b.mode = 'play'; b.vx = 0; b.vy = -6.9 }
       return
     }
     if (b.mode === 'ramp') {
+      const beforeY=b.y
       const p = rampAt(b.t = Math.min(1,b.t+STEP/b.duration))
-      b.x = p.x; b.y = p.y; b.z = p.z
+      if(beforeY<SPINNER.y && p.y>=SPINNER.y && b.t<.25) this.spinRate=Math.max(this.spinRate,Math.min(92,14+b.vy*2.9))
+      const feed=Math.min(1,b.t/.075)
+      b.x = p.x+b.rampEntry*(1-feed)*(1-feed); b.y = p.y; b.z = p.z
       if (b.t === 1) {
         b.mode = 'play'; b.z = 0; b.x = RAMP_END.x; b.y = RAMP_END.y; b.vx = 5.8; b.vy = -6.9; b.cooldown = .5
       }
@@ -254,20 +261,18 @@ export class Pinball {
   }
   private sensors(b: Ball, x: number, y: number) {
     const dx = b.x-x,dy = b.y-y
-    if (b.cooldown <= 0 && y < RAMP_MOUTH.y && b.y >= RAMP_MOUTH.y && Math.abs(b.x-RAMP_MOUTH.x) < .74 && b.vy > 8.2 && Math.abs(b.vx) < b.vy*.57) {
-      b.mode = 'ramp'; b.t = 0
+    if (b.cooldown <= 0 && y < RAMP_MOUTH.y && b.y >= RAMP_MOUTH.y && Math.abs(lerp(x,b.x,(RAMP_MOUTH.y-y)/dy)-RAMP_MOUTH.x) < .85 && b.vy > 7 && b.vx > -b.vy*.65 && b.vx < b.vy*.95) {
+      b.mode = 'ramp'; b.t = 0; b.rampEntry=b.x-RAMP_MOUTH.x
       b.duration = Math.max(2.3,Math.min(3.4,3.65-b.vy*.056))
       this.rules.hit('ramp',RAMP_MOUTH.x,RAMP_MOUTH.y)
-      this.spinRate = Math.max(this.spinRate,24)
       return
     }
     if (b.cooldown <= 0 && !this.rules.tilted && sweepCircle(x,y,dx,dy,WORM.x,WORM.y,.46)) {
       b.mode = 'worm'; b.t = 0; this.rules.hit('worm',WORM.x,WORM.y); return
     }
-    if (y < SPINNER.y && b.y >= SPINNER.y && Math.abs(b.x-SPINNER.x) < .74 && b.vy > 4) this.spinRate = Math.max(this.spinRate,Math.min(92,b.vy*3))
-    if (b.cooldown <= 0 && y >= 18.05 && b.y < 18.05) {
+    if (b.cooldown <= 0 && y > LANE_LINE && b.y <= LANE_LINE) {
       const i = LANES.findIndex(l=>Math.abs(b.x-l)<.58)
-      if (i >= 0) { this.rules.hit('lane',b.x,18.05,i); b.cooldown = .55 }
+      if (i >= 0) { this.rules.hit('lane',b.x,LANE_LINE,i); b.cooldown = .55 }
     }
     if (this.rules.kickback && b.x < -4.90 && b.y < 4.45 && b.vy < -1.2 && !this.rules.tilted) {
       b.vx = 2.25; b.vy = 19.5; this.rules.hit('kickback',b.x,b.y)

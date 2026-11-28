@@ -1,15 +1,14 @@
-import type { Event } from './rules'
+import type { Cue, Event } from './rules'
+import { TRACKS } from './music'
 
 const note = (m:number)=>440*2**((m-69)/12)
-const TRACKS = [
-  { bpm:108,roots:[45,41,48,43],mode:[0,3,7,10],lead:[12,-1,15,-1,19,-1,17,15,-1,10,12,-1,7,-1,10,-1] },
-  { bpm:121,roots:[42,38,45,40],mode:[0,3,7,12],lead:[12,19,-1,22,-1,19,15,-1,10,-1,12,15,-1,7,10,-1] },
-]
-export const TRACK_NAMES = ['Starship Cadet','Hyperdrive Pulse']
+const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048}
 
 export class ArcadeAudio {
   private ctx?: AudioContext
   private music?: GainNode
+  private musicColor?: BiquadFilterNode
+  private readonly lastHit: Partial<Record<Cue,number>> = {}
   private fx?: GainNode
   private master?: GainNode
   private space?: GainNode
@@ -31,7 +30,9 @@ export class ArcadeAudio {
       limiter.threshold.value=-14;limiter.ratio.value=5;limiter.attack.value=.008;limiter.release.value=.18
       this.master.connect(limiter).connect(c.destination)
       this.music=c.createGain();this.fx=c.createGain()
-      this.music.connect(this.master);this.fx.connect(this.master)
+      this.musicColor=c.createBiquadFilter();this.musicColor.type='lowpass'
+      this.musicColor.frequency.value=2600;this.musicColor.Q.value=.71
+      this.music.connect(this.musicColor).connect(this.master);this.fx.connect(this.master)
       this.space=c.createGain()
       for(const [delay,pan] of [[.17,-.48],[.29,.48]]) {
         const d=c.createDelay(.6), lp=c.createBiquadFilter(), stereo=c.createStereoPanner(), send=c.createGain(), feedback=c.createGain()
@@ -60,13 +61,19 @@ export class ArcadeAudio {
   status() { return { state:this.ctx?.state??'uninitialized', track:this.track, steps:this.step, intense:this.intense, mute:this.mute } }
   setMode(track:number,intense:boolean,playing:boolean) {
     if(this.track!==track) { this.track=track;this.step=0 }
+    if(this.intense!==intense&&this.ctx&&this.musicColor) {
+      const now=this.ctx.currentTime, f=this.musicColor.frequency
+      f.cancelAndHoldAtTime(now)
+      f.exponentialRampToValueAtTime(intense?6200:2600,now+(intense?.68:.45))
+    }
     this.intense=intense;this.playing=playing
   }
-  private tone(f:number,g:number,t:number,len:number,vol:number,shape:OscillatorType,cut:number,fx=false,wet=0,pan=0) {
+  private tone(f:number,g:number,t:number,len:number,vol:number,shape:OscillatorType,cut:number,fx=false,wet=0,pan=0,openTo?:number) {
     const c=this.ctx!,o=c.createOscillator(),amp=c.createGain(),lp=c.createBiquadFilter(),p=c.createStereoPanner()
     o.type=shape;o.frequency.setValueAtTime(f,t)
     if(f!==g)o.frequency.exponentialRampToValueAtTime(Math.max(20,g),t+len*.84)
-    lp.type='lowpass';lp.frequency.value=cut;p.pan.value=pan
+    lp.type='lowpass';lp.frequency.setValueAtTime(cut,t);p.pan.value=pan
+    if(openTo)lp.frequency.exponentialRampToValueAtTime(openTo,t+len*.7)
     amp.gain.setValueAtTime(.0001,t)
     amp.gain.exponentialRampToValueAtTime(Math.max(.0002,vol),t+Math.min(.018,len*.16))
     amp.gain.exponentialRampToValueAtTime(.0001,t+len)
@@ -80,7 +87,8 @@ export class ArcadeAudio {
   private hiss(t:number,len:number,vol:number,freq:number,fx=false,pan=0) {
     const c=this.ctx!,n=c.createBufferSource(),bp=c.createBiquadFilter(),amp=c.createGain(),p=c.createStereoPanner()
     n.buffer=this.noise!;bp.type='bandpass';bp.frequency.value=freq;bp.Q.value=.82;p.pan.value=pan
-    amp.gain.setValueAtTime(vol,t);amp.gain.exponentialRampToValueAtTime(.0001,t+len)
+    amp.gain.setValueAtTime(.0001,t);amp.gain.linearRampToValueAtTime(vol,t+.002)
+    amp.gain.exponentialRampToValueAtTime(.0001,t+len)
     n.connect(bp).connect(amp).connect(p).connect(fx?this.fx!:this.music!)
     n.start(t,Math.random()*.6);n.stop(t+len+.015)
   }
@@ -92,34 +100,49 @@ export class ArcadeAudio {
     const tr=TRACKS[this.track], hot=this.intense
     const beat=60/(tr.bpm+(hot?24:0)), s=beat/4
     while(this.next<t+.11) {
-      const n=this.step++, p=n%16, root=tr.roots[Math.floor(n/16)%4], at=this.next, odd=p%2!==0
+      const n=this.step++, p=n%16, bar=tr.bars[Math.floor(n/16)%4], at=this.next, odd=p%2!==0
+      const {root,chord}=bar
       if(p===0||p===8||hot&&p%4===0)this.tone(122,41,at,.225,.29,'sine',1000)
       if(p===4||p===12){this.hiss(at,.14,.112,1840);this.tone(174,115,at,.095,.064,'triangle',720)}
       if(!odd||hot||p===7)this.hiss(at,odd?.043:.071,odd?.047:.062,4500,false,p%4===0?-.19:.21)
       if(!odd&&p!==6&&p!==14||hot&&odd) {
-        const f=note(root-12+(p%8===6?7:0)+(p===10?12:0))
+        const f=note(root+(p===6||p===14?7:0)+(p===10?12:0))
         this.tone(f,f,at,s*(hot?1.42:1.8),.146,'triangle',hot?870:620)
         this.tone(f*2,f*2,at,s*1.25,.047,'sawtooth',500)
       }
-      if(p%2===0||hot) {
-        const octave=p%8>3?24:12, f=note(root+octave+tr.mode[(p+(this.track?1:0))%4])
-        this.tone(f,f,at,s*2.2,hot?.068:.053,'triangle',2200,false,.7,p%4===0?-.36:.36)
+      if(!odd || hot) {
+        const sequence=[0,1,2,3,2,1,3,2], index=sequence[(hot?p:p/2)%sequence.length]
+        const midi=chord[index]+(p%8>3?24:12), f=note(midi)
+        this.tone(f,f,at,s*2.05,hot?.058:.049,'triangle',hot?2950:2050,false,.64,p%4===0?-.37:.37)
+        if(hot&&odd) {
+          const top=note(Math.min(100,midi+12))
+          this.tone(top,top,at,s*2.85,.038,'sawtooth',1250,false,.55,p%4===1?.48:-.48,4700)
+        }
       }
-      if(p===0)for(const off of tr.mode.slice(0,3)){
-        const f=note(root+off+12)
-        this.tone(f,f,at,beat*3.9,.034,'sine',1350,false,.56,off===0?-.29:.22)
+      if(p===0)for(const midi of chord){
+        const f=note(midi)
+        this.tone(f*.999,f,at,beat*3.9,.049,'triangle',hot?1750:1020,false,.58,midi%2===0?-.32:.31,hot?3100:undefined)
       }
-      const lead=tr.lead[p]
-      if(lead>=0&&(p%2===0||n%32>=16||hot)) {
-        const f=note(root+12+lead)
-        this.tone(f*.997,f,at,s*2.8,.067,'triangle',hot?2900:2100,false,.58,.08)
+      const lead=bar.lead.find(([tick])=>tick===p)
+      if(lead) {
+        const [,midi,length]=lead,f=note(midi)
+        this.tone(f*.998,f,at,s*length,.092,'triangle',hot?3200:2240,false,.56,.08)
+        if(hot&&length>=3) {
+          const octave=note(midi+12)
+          this.tone(octave,octave,at+s*.22,s*length*.82,.040,'sawtooth',1400,false,.8,-.29,4350)
+        }
       }
       this.next+=s*(odd?.96:1.04)
     }
   }
   play(e:Event) {
     if(!this.ctx||this.ctx.state!=='running'||this.mute||!this.sfx)return
-    const t=this.ctx.currentTime+.008, pan=Math.max(-.55,Math.min(.55,(e.x??0)*.11))
+    const now=this.ctx.currentTime, interval=spacing[e.cue]
+    if(interval) {
+      if(now-(this.lastHit[e.cue]??-Infinity)<interval)return
+      this.lastHit[e.cue]=now
+    }
+    const t=now+.008, pan=Math.max(-.55,Math.min(.55,(e.x??0)*.11))
     const tone=(a:number,b:number,len:number,vol:number,shape:OscillatorType='triangle',f=1900,wet=.19,delay=0)=>this.tone(a,b,t+delay,len,vol,shape,f,true,wet,pan)
     const noise=(len:number,vol:number,f:number,at=0)=>this.hiss(t+at,len,vol,f,true,pan)
     const chord=(notes:number[],len=.48,pace=.055,vol=.138)=>notes.forEach((m,i)=>tone(note(m),note(m),len,vol,'triangle',2300,.8,i*pace))

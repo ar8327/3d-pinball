@@ -1,7 +1,8 @@
 import './style.css'
-import { ArcadeAudio, TRACK_NAMES } from './audio'
+import { ArcadeAudio } from './audio'
+import { TRACK_NAMES } from './music'
 import { Pinball } from './physics'
-import { RANKS, RAMP_MOUTH } from './table'
+import { RANKS, RAMP_MOUTH, laneForCharge } from './table'
 import { CAMERA_LABELS, QUALITY, TableView } from './view'
 
 const formScore = (n:number)=>n.toLocaleString('en-US')
@@ -30,13 +31,13 @@ app.innerHTML=`
   </header>
   <main class="layout">
     <section class="playdeck" aria-label="游戏区">
-      <div class="deckbar"><div><i></i><strong>飞行甲板</strong><span>FLIGHT DECK</span></div><button id="camera-btn" class="bare" aria-label="切换镜头">${icons.view}<span id="camera-name">经典全景</span><kbd>C</kbd></button></div>
+      <div class="deckbar"><div><i></i><strong>飞行甲板</strong><span>FLIGHT DECK</span></div><button id="camera-btn" class="bare" aria-label="切换镜头">${icons.view}<span id="camera-name">街机俯角</span><kbd>C</kbd></button></div>
       <div class="theater" id="theater">
         <div id="table-view"></div>
         <div class="board-hud" aria-hidden="true">
           <div class="reticle reticle-tl"></div><div class="reticle reticle-tr"></div><div class="reticle reticle-bl"></div><div class="reticle reticle-br"></div>
           <div class="view-tag"><span>◆</span> CAM <b id="camera-no">01</b><small>ORBITAL OPTICS</small></div>
-          <div class="vector"><small>SKILL SHOT / 发球功率</small><div id="power-map"><b>01</b><b>02</b><b>03</b></div></div>
+          <div class="vector"><small>SKILL SHOT / 发球功率</small><div id="power-map"><b>03</b><b>02</b><b>01</b></div></div>
           <div class="telemetry"><small>TABLE CLASS</small><strong>X–01</strong><span></span></div>
         </div>
         <div id="splash" class="splash" hidden><div class="eyebrow" id="splash-label"></div><h2 id="splash-title"></h2><p id="splash-copy"></p><button class="primary" id="splash-action"></button></div>
@@ -159,6 +160,15 @@ bgm.oninput=()=>{settings.bgm=Number(bgm.value);prefs();unlock()}
 sfx.oninput=()=>{settings.sfx=Number(sfx.value);prefs();unlock()}
 on('splash-action').onclick=()=>game.rules.over?restart():pause()
 on('nudge').onclick=()=>game.nudge()
+app.addEventListener('click',e=>{
+  if(e.target instanceof Element)e.target.closest<HTMLElement>('button,summary,input[type="checkbox"]')?.blur()
+})
+app.addEventListener('change',e=>{
+  if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)e.target.blur()
+})
+app.addEventListener('pointerup',e=>{
+  if(e.target instanceof HTMLInputElement&&e.target.type==='range')e.target.blur()
+})
 
 const keys:Record<string,'left'|'right'|'launch'>={
   KeyZ:'left',KeyA:'left',ArrowLeft:'left',ShiftLeft:'left',Slash:'right',KeyD:'right',ArrowRight:'right',ShiftRight:'right',
@@ -183,9 +193,11 @@ window.addEventListener('keydown',e=>{
   const action=keys[e.code]
   if(action) {
     e.preventDefault(); if(e.repeat)return
+    if(game.rules.over) {
+      if(action==='launch')restart()
+      return
+    }
     unlock()
-    if(game.rules.over&&action==='launch')restart()
-    if(!game.started&&action!=='launch')return
     held.add(e.code);sync(action);return
   }
   if(e.repeat)return
@@ -206,7 +218,9 @@ function hold(id:string,a:Action) {
   const el=on(id)
   el.addEventListener('pointerdown',e=>{
     if(e.button!==0)return
-    e.preventDefault();unlock()
+    e.preventDefault();el.blur()
+    if(game.rules.over&&a==='launch'){restart();return}
+    unlock()
     el.setPointerCapture(e.pointerId);pointerInputs.set(e.pointerId,a);sync(a)
   })
   const end=(e:PointerEvent)=>{if(pointerInputs.delete(e.pointerId))sync(a)}
@@ -240,9 +254,9 @@ function display(now:number) {
   lock.classList.toggle('lit',r.lockLit||r.multiball)
   theater.classList.toggle('multiball',r.multiball)
   theater.classList.toggle('tilted',r.tilted)
-  const map=on('power-map'), launchLane=game.charge<.33?0:game.charge<.68?1:2
-  map.dataset.lane=String(r.skillLane)
-  map.dataset.power=game.charging?String(launchLane):''
+  const map=on('power-map')
+  map.dataset.lane=String(2-r.skillLane)
+  map.dataset.power=game.charging?String(2-laneForCharge(game.charge)):''
   charge.style.transform=`scaleX(${game.charge})`
   set('launch-label',game.charging?`蓄力 ${Math.round(game.charge*100)}%`:ready?'按住发射':'球在场上')
   launchButton.disabled=!ready||game.paused
@@ -273,7 +287,9 @@ function loop(now:number) {
     view.event(e);audio.play(e)
     if(e.headline)transmission(e.headline,e.cue==='multiball'?4400:e.cue==='drain'?3500:2500,e.cue==='tilt'||e.cue==='multiball'?4:e.cue==='skill'||e.cue==='mission'||e.cue==='jackpot'||e.cue==='drain'?3:1)
   }
-  if(now-lastRender>=(game.started&&!game.paused&&game.balls.some(b=>b.mode!=='ready')?14:80)) {
+  const active=!game.paused&&!game.rules.over&&(game.charging||game.bats.some(b=>b.held||Math.abs(b.omega)>0)||
+    game.balls.some(b=>b.mode!=='ready'))
+  if(active||view.cameraMoving||now-lastRender>=80) {
     display(now)
     view.render(game,Math.min(.10,(now-(lastRender||now-16))/1000));lastRender=now
   }
@@ -284,11 +300,12 @@ requestAnimationFrame(loop)
 if(new URLSearchParams(location.search).has('verify')) {
   Object.assign(window,{__pinballDebug:{
     snapshot:()=>({
-      game:{started:game.started,paused:game.paused,launches:game.launches,charge:game.charge,flips:[...game.flips],nudges:game.nudges,time:game.time,charging:game.charging,angles:game.bats.map(b=>b.angle),
+      game:{started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,lanes:[...game.rules.lanes],paused:game.paused,launches:game.launches,charge:game.charge,flips:[...game.flips],nudges:game.nudges,time:game.time,charging:game.charging,angles:game.bats.map(b=>b.angle),
         balls:game.balls.map(({x,y,z,mode})=>({x,y,z,mode})),score:game.rules.score,mission:game.rules.mission,progress:game.rules.progress,multiball:game.rules.multiball,jackpot:game.rules.jackpot},
-      camera:settings.camera,quality:settings.quality,bloom:settings.bloom,pixelRatio:view.pixelRatio,audio:audio.status(),
+      camera:settings.camera,quality:settings.quality,bloom:settings.bloom,pixelRatio:view.pixelRatio,shadowSize:view.shadowSize,cameraMoving:view.cameraMoving,perspective:view.camera.isPerspectiveCamera,audio:audio.status(),
       webgl:view.renderer.getContext() instanceof WebGL2RenderingContext && !view.renderer.getContext().isContextLost(),
     }),
+    endGame:()=>{while(!game.rules.over)game.rules.settle()},
     multiball:()=>{
       game.start()
       const b=game.balls[0]
