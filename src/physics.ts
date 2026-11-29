@@ -57,7 +57,8 @@ export class Pinball {
 
   constructor(best = 0) { this.rules = new Rules(best) }
   reset(best=0){
-    this.guarantee?.cancel('GAME_RESET',this.time);this.director.reset();this.rules=new Rules(best)
+    this.guarantee?.cancel('GAME_RESET',this.time);this.director.reset();const enabled=this.rules.multiballEnabled
+    this.rules=new Rules(best);this.rules.multiballEnabled=enabled
     this.guarantee=undefined;this.returns.length=0;this.launchProtection=false;this.fault=''
     this.started=this.paused=this.charging=false;this.charge=this.launches=this.nudges=this.time=0
     this.accumulator=this.clicks=this.idleKicks=this.boundaryRecoveries=this.reviveFlash=this.spinner=this.spinRate=this.leftSpinner=this.leftSpinRate=0
@@ -183,9 +184,8 @@ export class Pinball {
     if(r.countdown>0){
       r.countdown=Math.max(0,r.countdown-STEP)
       if(r.countdown===0){
-        r.save=Math.max(r.save,r.multiProtection);this.launchProtection=false;r.totalMultiballs++
+        this.launchProtection=false;r.deployMultiball()
         for(const service of [...this.director.queue,...(this.director.current?[this.director.current]:[])])if(service.notBefore===Infinity)service.notBefore=this.time
-        r.emit('multiball','超新星三球 · 增援发射中',CORE.x,CORE.y)
       }
     }
     this.director.tick(STEP,this.time,(b,s)=>this.autoLaunch(b,s))
@@ -571,10 +571,11 @@ export class Pinball {
     const drained=this.balls.filter(b=>b.y<DRAIN_LINE)
     for(const b of drained){
       const g=this.guarantee?.ballId===b.id?this.guarantee:undefined
+      if(wasMulti&&!r.countdown)g?.finish(this.time)
       const action=g?.drain(this.time)
       if(action==='fault')continue
       this.director.retire(b)
-      if(!r.tilted&&(action==='retry'||action==='save'||r.save>0||r.countdown>0)){
+      if(!r.tilted&&(r.countdown>0||!wasMulti&&(action==='retry'||action==='save'||r.save>0))){
         const service=this.director.request(b,action==='retry'?'revive':'save',r.countdown>0?Infinity:this.time)
         if(g?.active)g.queued(service.id,this.time)
         r.emit('save','保球生效');continue

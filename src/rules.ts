@@ -2,9 +2,9 @@ import { CAMPAIGNS, CORE, MULTIPLIERS, POST_UP, RANKS, TARGETS } from './table'
 import type { Insert } from './table'
 
 export type Lamp = 'off' | 'gold' | 'cyan' | 'red'
-export const LAUNCH_SAVE = 10, MULTI_SAVE = 12
+export const LAUNCH_SAVE = 10, MULTI_SAVE = 0, CORE_HITS_FOR_MULTIBALL = 4
 export type Cue = 'flip' | 'release' | 'charge' | 'launch' | 'bumper' | 'sling' | 'spinner' | 'target' | 'armor' | 'core' | 'clear' | 'lane' | 'skill' | 'ramp' | 'scoop' | 'save' | 'closeSave' | 'revive' | 'combo' | 'nudge' | 'tilt' | 'drain' | 'mission' | 'multiball' | 'jackpot' | 'orbit' | 'rubber' | 'kickFire' | 'hyperLaunch' | 'gravity' | 'countdown' | 'extra' | 'satellite' | 'star' | 'leftSpinner' | 'island' | 'rail'
-export type Event = {cue:Cue;headline?:string;x?:number;y?:number;index?:number;level?:number}
+export type Event = {cue:Cue;headline?:string;x?:number;y?:number;index?:number;level?:number;reward?:boolean}
 export type Route = 'orbit' | 'rightOrbit' | 'ramp' | 'core' | 'scoop' | 'spinner'
 export type RuleHit = Route | 'satellite' | 'star' | 'leftSpinner' | 'bumper' | 'sling' | 'target' | 'lane' | 'kickback' | 'post' | 'rubber'
 
@@ -59,7 +59,7 @@ export class Rules {
   multiball=false
   countdown=0
   readonly intents:({kind:'multiball'}|{kind:'launch';hyper:boolean})[]=[]
-  multiProtection=MULTI_SAVE
+  multiballEnabled=true
   jackpot=0
   totalMultiballs=0
   extraBalls=0
@@ -161,11 +161,23 @@ export class Rules {
     this.closeCooldown=.8;this.closeSaves++;this.chargeRevive(15);this.award(650);this.emit('closeSave','CLOSE SAVE! 险救',x,y)
   }
   shield(){this.kickbacks.fill(true);this.postRequested=POST_UP}
-  startMultiball(protection=MULTI_SAVE){
-    if(this.tilted||this.over)return
-    if(this.multiball){this.multiProtection=Math.max(this.multiProtection,protection);this.save=Math.max(this.save,protection);this.intents.push({kind:'multiball'});return}
-    this.multiball=true;this.countdown=1.2;this.intents.push({kind:'multiball'});this.multiProtection=protection;this.jackpot=0
-    this.emit('countdown','星核崩解 · 超新星三球倒数',CORE.x,CORE.y)
+  private reward(cue:Cue,headline:string){this.events.push({cue,headline,x:CORE.x,y:CORE.y,reward:true})}
+  private get multiTitle(){return this.wizard?'★ 终极奖励 · 星核决战三球':'★ 奖励模式 · 超新星三球（3 球同场 · 大奖开启）'}
+  startMultiball(){
+    if(!this.multiballEnabled||this.tilted||this.over||this.multiball)return
+    this.multiball=true;this.countdown=1.2;this.intents.push({kind:'multiball'});this.jackpot=0
+    this.reward('countdown',this.multiTitle)
+  }
+  deployMultiball(){
+    this.totalMultiballs++;this.save=MULTI_SAVE
+    if(this.wizard)this.shield()
+    else this.postRequested=Math.max(this.postRequested,this.post,8)
+    this.reward('multiball',this.multiTitle)
+  }
+  private overload(){
+    this.award(25000,false);this.overdrive=Math.max(this.overdrive,15);this.shield()
+    this.coreHits=0;this.targetReset=.001
+    this.reward('clear','★ 星核过载 · +25,000 · 15s 双倍＋双盾防漏柱')
   }
   endMultiball(){
     this.multiball=false;this.coreHits=0;this.targetReset=.001
@@ -173,7 +185,7 @@ export class Rules {
   private route(route:Route,x:number,y:number){
     this.combo+=this.lastRoute&&this.lastRoute!==route?2:1
     this.comboWindow=8;this.lastRoute=route;this.maxCombo=Math.max(this.maxCombo,this.combo)
-    if(this.combo>=3)this.overdrive=12
+    if(this.combo>=3)this.overdrive=Math.max(this.overdrive,12)
     if(this.combo>=5)this.chargeRevive(20)
     this.emit('combo',this.combo>=3?`FLOW COMBO ×${this.combo}`:undefined,x,y,undefined,this.combo)
     if(this.wizard){
@@ -199,7 +211,11 @@ export class Rules {
     this.rank=Math.min(RANKS.length-1,this.rank+1);this.chargeRevive(40)
     this.emit('mission',CAMPAIGNS[this.stage].title+' · 完成！',CORE.x,CORE.y)
     this.progress=0;this.meteorPool=0
-    if(this.stage===3){this.extraBalls++;this.emit('extra','额外球已获得！');this.wizard=45;this.stageTime=0;this.startMultiball(15)}
+    if(this.stage===3){this.extraBalls++;this.emit('extra','额外球已获得！');this.wizard=45;this.stageTime=0
+      if(!this.multiballEnabled&&!this.multiball){this.shield();this.reward('mission','★ 终极奖励 · 单球星核决战')}
+      else if(this.multiball){this.shield();this.reward('mission',this.multiTitle)}
+      else this.startMultiball()
+    }
     else {this.stage++;this.stageTime=this.stage===1?35:this.stage===2?30:0}
   }
   hit(kind:RuleHit,x:number,y:number,index=0){
@@ -208,7 +224,7 @@ export class Rules {
       if(this.targetCooldown[index]>0||this.targets[index])return
       this.targetCooldown[index]=.18
     }
-    if(kind==='core'){if(this.coreCooldown)return;this.coreCooldown=.18}
+    if(kind==='core'){if(this.coreCooldown)return;this.coreCooldown=.45}
     this.ballHits++
     const meteor=this.stage===2&&!this.wizard&&['bumper','spinner','target','satellite','star','leftSpinner'].includes(kind)
     if(meteor)this.meteorPool+=600
@@ -232,7 +248,7 @@ export class Rules {
         const p=TARGETS[index]
         if(p.kind==='armor'){
           this.targets[index]=true;award(1500);this.chargeRevive(40);this.route('core',x,y)
-          this.emit('armor',this.armorLeft?'装甲击碎！':'核心暴露 · 再轰两下开三球',x,y,index)
+          this.emit('armor',this.armorLeft?'装甲击碎！':'核心暴露 · 本球内重击四次',x,y,index)
         }else if(p.kind==='island'){
           award(500);this.islandMask|=1<<p.slot
           if(this.islandMask===3){if(!this.rampBoost)this.rampBoost=12;this.islandMask=0}
@@ -246,11 +262,16 @@ export class Rules {
         break
       }
       case 'core':
-        award(1200);this.emit('core',undefined,x,y)
+        award(1200)
+        const charging=!this.armorLeft&&!this.multiball&&!this.targetReset
+        if(charging)this.coreHits++
+        this.emit('core',charging?`星核充能 ${this.coreHits}/${CORE_HITS_FOR_MULTIBALL}`:undefined,x,y)
         if(this.armorLeft===0){
           this.route('core',x,y)
           if(this.stage===1&&!this.wizard){this.stageTime+=5;if(++this.progress===3)this.completeStage()}
-          if(!this.multiball&&++this.coreHits===2)this.startMultiball()
+          if(charging&&this.coreHits===CORE_HITS_FOR_MULTIBALL){
+            if(this.multiballEnabled)this.startMultiball();else this.overload()
+          }
         }
         break
       case 'lane':
@@ -285,7 +306,7 @@ export class Rules {
   }
   settle(){
     this.lastBonus=this.tilted?0:this.ballHits*120*this.factor;this.award(this.lastBonus,false)
-    this.lastBallPoints=this.score-this.ballStart;this.ballStart=this.score;this.ballHits=0
+    this.lastBallPoints=this.score-this.ballStart;this.ballStart=this.score;this.ballHits=this.coreHits=this.coreCooldown=0
     this.tilt=this.tiltMeter=this.save=this.post=this.postRequested=this.skill=0
     if(this.multiball)this.endMultiball()
     this.countdown=0;this.intents.length=0;this.overdrive=this.combo=this.comboWindow=this.spinNote=0;this.lastRoute=null
@@ -294,6 +315,6 @@ export class Rules {
     if(this.extraBalls){this.extraBalls--;this.onExtraBall=true;this.emit('extra','额外球出击');return}
     this.onExtraBall=false;this.over=this.ball===3
     if(!this.over)this.ball++
-    this.emit('drain',this.over?'本局结束':`下一球 · 星核与战役进度保留`)
+    this.emit('drain',this.over?'本局结束':`下一球 · 装甲与战役进度保留`)
   }
 }

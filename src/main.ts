@@ -2,6 +2,7 @@ import './style.css'
 import { ArcadeAudio } from './audio'
 import { TRACK_NAMES } from './music'
 import { Pinball, batPose } from './physics'
+import { CORE_HITS_FOR_MULTIBALL } from './rules'
 import { DRAIN_LINE, LOWER_CENTER, RANKS, RAMP_MOUTH, UPPER_BAT, CORE, SCOOP, TARGETS } from './table'
 import { CAMERA_LABELS, QUALITY, TableView } from './view'
 
@@ -62,6 +63,7 @@ app.innerHTML=`
   <header><h2 id="settings-title">设置与榜单</h2><button popovertarget="settings" popovertargetaction="hide" aria-label="关闭设置">×</button></header>
   <div class="preferences">
     <label>画质<select id="quality">${options(QUALITY.map(q=>q.label))}</select></label>
+    <label>多球模式<input type="checkbox" id="multiball" checked></label>
     <label>辉光<input type="checkbox" id="bloom"></label>
     <label>配乐<select id="track">${options(TRACK_NAMES)}</select></label>
     <label>配乐音量<input type="range" id="bgm" min="0" max="100" value="47"></label>
@@ -82,14 +84,14 @@ function get<T>(key:string,fallback:T):T {
   catch{return fallback}
 }
 function put(key:string,data:unknown) {try{localStorage.setItem(`cadet:${key}`,JSON.stringify(data))}catch{/* storage may be disabled */}}
-const settings={camera:0,quality:1,bloom:false,track:0,bgm:47,sfx:72,mute:false,...get('settings',{})}
+const settings={camera:0,quality:1,bloom:false,multiball:true,track:0,bgm:47,sfx:72,mute:false,...get('settings',{})}
 let best=get('best',0), records=get<number[]>('records',[])
-let game=new Pinball(best), saved=false, signal='', signalUntil=0, priority=0, majorUntil=0
+let game=new Pinball(best), saved=false, signal='', signalUntil=0, priority=0, majorUntil=0, rewardUntil=0
 function dismissHint(){document.getElementById('first-hint')?.remove()}
 window.addEventListener('keydown',dismissHint,{once:true});app.addEventListener('pointerdown',dismissHint,{once:true})
 const audio=new ArcadeAudio()
 const quality=el<HTMLSelectElement>('quality'), track=el<HTMLSelectElement>('track')
-const bloom=el<HTMLInputElement>('bloom'), bgm=el<HTMLInputElement>('bgm'), sfx=el<HTMLInputElement>('sfx')
+const multiball=el<HTMLInputElement>('multiball'), bloom=el<HTMLInputElement>('bloom'), bgm=el<HTMLInputElement>('bgm'), sfx=el<HTMLInputElement>('sfx')
 let view:TableView
 try {view=new TableView(el('table-view'))}
 catch(error){
@@ -106,6 +108,7 @@ function label(button:HTMLElement,text:string,icon?:string){
 function prefs(persist=true){
   view.preferences(settings.camera,settings.quality,settings.bloom)
   quality.value=String(settings.quality);track.value=String(settings.track);bloom.checked=settings.bloom
+  multiball.checked=game.rules.multiballEnabled=settings.multiball
   bgm.value=String(settings.bgm);sfx.value=String(settings.sfx)
   audio.setLevels(settings.bgm/100,settings.sfx/100,settings.mute)
   label(el('mute'),settings.mute?'开声':'静音',settings.mute?icons.mute:icons.sound)
@@ -130,7 +133,7 @@ function renderRecords(){el('leaderboard').innerHTML=records.length?records.map(
 renderRecords()
 function restart(){
   archive();releaseControls();audio.reset();game.reset(best);view.clearBalls()
-  saved=false;unlock();game.start();signalUntil=majorUntil=0;syncAudio()
+  saved=false;unlock();game.start();signalUntil=majorUntil=rewardUntil=0;syncAudio()
 }
 function cycleCamera(){settings.camera=(settings.camera+1)%CAMERA_LABELS.length;prefs()}
 function toggleMute(){settings.mute=!settings.mute;prefs()}
@@ -147,6 +150,7 @@ el('camera-btn').onclick=cycleCamera
 el('nudge').onclick=()=>game.nudge()
 quality.onchange=()=>{settings.quality=Number(quality.value);prefs()}
 track.onchange=()=>{settings.track=Number(track.value);prefs()}
+multiball.onchange=()=>{settings.multiball=multiball.checked;prefs()}
 bloom.onchange=()=>{settings.bloom=bloom.checked;prefs()}
 bgm.oninput=()=>{settings.bgm=Number(bgm.value);prefs()}
 sfx.oninput=()=>{settings.sfx=Number(sfx.value);prefs()}
@@ -244,11 +248,14 @@ function display(now:number){
   for(const [id,on] of [['revive-led',!r.tilted&&(waiting||protection>0||r.reviveCharges>0)],['shields-led',game.shieldActive(0)||game.shieldActive(1)],['post-led',game.postActive]] as const)el(id).classList.toggle('lit',on)
   const deploying=game.pendingSpawns>0||game.balls.some(b=>['ready','shooter','orbit'].includes(b.mode))
   const deployed=game.balls.filter(b=>!['ready','shooter','orbit'].includes(b.mode)).length
-  set('core-status',r.countdown>0?'三球倒数 '+r.countdown.toFixed(1)+'s':r.multiball?(deploying?`增援发射中 ${deployed}/3`:'超新星三球'):r.armorLeft?`装甲 ${r.armorLeft}/3`:`核心暴露 · ${r.coreHits}/2`)
+  set('core-status',r.multiball?(deploying||r.countdown?`★ 三球增援 ${deployed}/3`:`★ 三球奖励 · 场上 ${deployed}/3`):r.armorLeft?`装甲 ${r.armorLeft}/3`:`核心充能 ${r.coreHits}/${CORE_HITS_FOR_MULTIBALL}`)
+  el('core-status').classList.toggle('on',r.multiball)
+
   set('campaign-status',[0,1,2,3].map(i=>r.medals&(1<<i)?'●':'○').join(''))
   const idle=!game.started?'按 Space 或任一挡板开始':game.paused?'按 P 继续':r.over?'按 Space 重开':ready?`技巧球：${['高力度 → 01','中力度 → 02','低力度 → 03'][r.skillLane]} · 拉满高能发射`:''
   set('signal-text',now<signalUntil&&!game.paused&&!r.over?signal:idle)
-  el('major-event').classList.toggle('visible',now<majorUntil&&!game.paused&&!r.over)
+  el('major-event').classList.toggle('reward',game.time<rewardUntil)
+  el('major-event').classList.toggle('visible',(game.time<rewardUntil||now<majorUntil)&&!game.paused&&!r.over)
   const message=el('table-message')
   message.hidden=!game.paused&&!r.over
   if(!message.hidden)set('table-message',r.over?`游戏结束 · Space 重开${r.score>r.startingBest?' · 新纪录！':''}\n最高连击 ×${r.maxCombo} · 战役 ${r.campaignWins} 幕\n三球 ${r.totalMultiballs} 次 · 复活翻盘 ${r.totalRevives} 次`:game.fault?`设备暂停 · R 重开\n${game.fault}`:'已暂停 · P 继续')
@@ -268,11 +275,13 @@ function loop(now:number){
   syncAudio()
   for(const e of game.rules.events.splice(0)){
     view.event(e);if(!game.paused&&!document.hidden)audio.play(e)
-    if(['multiball','revive','skill','jackpot','mission'].includes(e.cue)){
+    if(e.reward&&e.headline){
+      set('major-event',e.headline);rewardUntil=game.time+3.2;majorUntil=0
+    }else if(game.time>=rewardUntil&&['revive','skill','jackpot','mission'].includes(e.cue)){
       set('major-event',e.cue==='revive'?'应急复活 · 双盾全开':e.headline??'超新星三球');majorUntil=now+1500
     }
     if(e.headline){
-      const level=['tilt','multiball','countdown','revive','extra'].includes(e.cue)?3:['skill','mission','jackpot','drain'].includes(e.cue)?2:1
+      const level=['tilt','multiball','countdown','revive','extra'].includes(e.cue)?3:['core','skill','mission','jackpot','drain'].includes(e.cue)?2:1
       if(now>=signalUntil||level>=priority){signal=e.headline;signalUntil=now+(level>=2?3100:2100);priority=level}
     }
   }
@@ -298,7 +307,7 @@ if(new URLSearchParams(location.search).has('verify')){
         extras:game.rules.extraBalls,onExtraBall:game.rules.onExtraBall,started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
         flips:[...game.flips],charging:game.charging,angles:game.bats.map(b=>b.angle),ball:game.rules.ball,post:game.postActive,
         balls:game.balls.map(({id,x,y,z,mode,vx,vy})=>({id,x,y,z,mode,vx,vy})),score:game.rules.score,stage:game.rules.stage,progress:game.rules.progress,
-        lamps:game.rules.guidance,multiball:game.rules.multiball,jackpot:game.rules.jackpot},
+        multiballEnabled:game.rules.multiballEnabled,overdrive:game.rules.overdrive,lamps:game.rules.guidance,multiball:game.rules.multiball,jackpot:game.rules.jackpot},
       camera:settings.camera,quality:settings.quality,bloom:settings.bloom,pixelRatio:view.pixelRatio,shadowSize:view.shadowSize,cameraMoving:view.cameraMoving,perspective:view.camera.isPerspectiveCamera,audio:audio.status(),
       webgl:view.renderer.getContext() instanceof WebGL2RenderingContext&&!view.renderer.getContext().isContextLost(),
     }),

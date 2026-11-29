@@ -3,7 +3,8 @@ import {Rules} from './rules'
 import {Pinball,STEP} from './physics'
 import {CORE} from './table'
 const tick=(g:Pinball,s:number)=>{for(let i=0;i<s/STEP;i++)g.step()}
-const melt=(r:Rules)=>{for(let i=0;i<3;i++)r.hit('target',0,0,i);r.hit('core',CORE.x,CORE.y);r.tick(.2,false);r.hit('core',CORE.x,CORE.y)}
+const stripArmor=(r:Rules)=>{for(let i=0;i<3;i++)r.hit('target',0,0,i)}
+const chargeCore=(r:Rules,n:number)=>{for(let i=0;i<n;i++){r.tick(.45,false);r.hit('core',CORE.x,CORE.y)}}
 
 describe('v5 防线状态机',()=>{
   it('保球越线前不扣秒，外道盾从不随时间消失',()=>{
@@ -40,12 +41,38 @@ describe('v5 防线状态机',()=>{
   })
 })
 describe('星核与叠加战役',()=>{
-  it('3 甲 + 2 击才启动，单次碰撞不会重复伤害',()=>{
+  it('三甲破完后同球四击才开三球，核心有独立的 .45 秒冷却',()=>{
     const r=new Rules();r.hit('core',0,0);expect(r.coreHits).toBe(0)
-    for(let i=0;i<3;i++)r.hit('target',0,0,i)
-    r.tick(.2,false);r.hit('core',0,0);r.hit('core',0,0)
-    expect(r.coreHits).toBe(1);expect(r.multiball).toBe(false)
-    r.tick(.2,false);r.hit('core',0,0);expect(r.countdown).toBe(1.2);expect(r.intents).toContainEqual({kind:'multiball'})
+    stripArmor(r);chargeCore(r,1)
+    r.tick(.449,false);r.hit('core',0,0);expect(r.coreHits).toBe(1)
+    r.tick(.0011,false);r.hit('core',0,0);expect(r.coreHits).toBe(2)
+    chargeCore(r,1);expect(r.multiball).toBe(false)
+    expect(r.events.filter(e=>e.cue==='core'&&e.headline).map(e=>e.headline)).toEqual(['星核充能 1/4','星核充能 2/4','星核充能 3/4'])
+    chargeCore(r,1);expect(r.countdown).toBe(1.2);expect(r.intents).toContainEqual({kind:'multiball'})
+  })
+  it('换球保留破甲，但未引爆的星核充能归零',()=>{
+    const r=new Rules();stripArmor(r);chargeCore(r,3);r.settle()
+    expect(r.armorLeft).toBe(0);expect(r.coreHits).toBe(0)
+    chargeCore(r,1);expect(r.coreHits).toBe(1);expect(r.multiball).toBe(false)
+  })
+  it('关闭多球时过载另奖 25,000、15 秒双倍与双盾防漏柱，不占第二颗球',()=>{
+    const g=new Pinball(),r=g.rules;r.multiballEnabled=false;stripArmor(r);chargeCore(r,3)
+    const before=r.score;const hit=1200*r.scoringFactor
+    chargeCore(r,1);expect(r.score-before).toBe(25000+hit);expect(r.overdrive).toBe(15)
+    expect(r.coreHits).toBe(0);expect(r.countdown).toBe(0);expect(r.postRequested).toBe(12)
+    expect(r.kickbacks).toEqual([true,true]);expect(r.events.at(-1)?.headline).toContain('星核过载')
+    g.step();expect(r.armorLeft).toBe(3);expect(r.post).toBe(12);expect(g.ballBudget).toBe(1)
+    r.hit('orbit',0,0);expect(r.overdrive).toBeGreaterThan(14)
+    g.reset();expect(g.rules.multiballEnabled).toBe(false)
+  })
+  it('单球第四幕仍奖额外球、12 秒双盾柱与 45 秒四路线超级大奖',()=>{
+    const g=new Pinball(),r=g.rules;r.multiballEnabled=false;r.stage=3;r.progress=2
+    r.hit('ramp',0,0);g.step()
+    expect(r.extraBalls).toBe(1);expect(r.wizard).toBe(45);expect(g.ballBudget).toBe(1)
+    expect(r.multiball).toBe(false);expect(r.post).toBe(12);expect(r.kickbacks).toEqual([true,true])
+    stripArmor(r);for(const route of ['core','scoop','orbit','ramp'] as const)r.hit(route,0,0)
+    expect(r.events.some(e=>e.headline==='MEGA SUPERNOVA!')).toBe(true)
+    expect(g.pendingSpawns).toBe(0)
   })
   it('跨路线 Combo、超频与飞轮续窗',()=>{
     const r=new Rules();r.hit('orbit',0,0);r.hit('ramp',0,0)
@@ -58,8 +85,8 @@ describe('星核与叠加战役',()=>{
     const r=new Rules()
     for(const shot of ['orbit','ramp','orbit','rightOrbit'] as const)r.hit(shot,0,0)
     expect(r.stage).toBe(1);expect(r.stageTime).toBe(35)
-    melt(r);expect(r.multiball).toBe(true);expect(r.progress).toBe(2)
-    r.tick(.2,false);r.hit('core',0,0);expect(r.stage).toBe(2);expect(r.multiball).toBe(true)
+    stripArmor(r);chargeCore(r,3);expect(r.stage).toBe(2);expect(r.multiball).toBe(false)
+    chargeCore(r,1);expect(r.multiball).toBe(true)
     r.hit('bumper',0,0);expect(r.meteorPool).toBeGreaterThan(0)
     r.tick(21);r.hit('ramp',0,0);expect(r.stage).toBe(3);expect(r.gravity).toBe(true)
     for(const shot of ['orbit','scoop','ramp'] as const)r.hit(shot,0,0)

@@ -17,14 +17,14 @@ describe('固定三球与唯一发球道',()=>{
     expect(g.balls).toHaveLength(1);expect(g.balls[0].mode).toBe('ready')
   })
   it('倒数预装至 SEATED，归零同子步复核击发；第三球等待前球尾出通道',()=>{
-    const g=new Pinball();free(g);g.rules.startMultiball(15)
+    const g=new Pinball();free(g);g.rules.startMultiball()
     run(g,.8);expect(g.director.lane).toBe('SEATED');expect(g.launches).toBe(0)
     const seated=g.director.current!.ballId
     while(g.rules.countdown>STEP)g.step()
     expect(g.launches).toBe(0)
     while(g.rules.countdown>0)g.step()
     expect(g.launches).toBe(1);expect(g.director.inventory[seated].mode).toBe('shooter')
-    expect(g.rules.save).toBeCloseTo(15)
+    expect(g.rules.save).toBe(0);expect(g.rules.post).toBe(8)
     for(let i=0;i<1200;i++){
       g.step();expect(g.balls.filter(b=>b.mode==='shooter'||b.mode==='orbit').length).toBeLessThanOrEqual(1)
       expect(g.director.inventory).toHaveLength(3)
@@ -65,30 +65,43 @@ describe('固定三球与唯一发球道',()=>{
     expect(d.lane).toBe('VERIFY_EMPTY')
     tick();expect(d.lane).toBe('EMPTY')
   })
-  it('增援球回滚只重新落座，已启动的 12s 保球仍正常倒数',()=>{
-    const g=new Pinball();free(g);g.rules.startMultiball(12)
+  it('增援球回滚只重新落座，不改全局计时器',()=>{
+    const g=new Pinball();free(g);g.rules.startMultiball()
     run(g,1.21)
     expect(g.director.current?.reason).toBe('reinforcement')
     const b=g.director.inventory[g.director.current!.ballId]
     expect(b.mode).toBe('shooter')
     Object.assign(b,{y:PLUNGER.y+.001,vy:-2})
-    const before=g.rules.save
-    expect(before).toBeGreaterThan(11.9)
+    const before=g.rules.save=2 // Probe rollback independently of the reward that set the timer.
     g.step()
     expect(b.mode).toBe('ready');expect(g.rules.save).toBe(before-STEP)
   })
-  it.each([[12,15],[15,12]])('重叠保护 %i/%i 取大值，倒数漏球仍保留三颗预算',(a,b)=>{
-    const g=new Pinball(),ball=free(g);g.rules.startMultiball(a);run(g,.3);g.rules.startMultiball(b)
-    ball.y=.4;g.step();expect(g.ballBudget).toBe(3);expect(g.rules.multiProtection).toBe(15)
-    while(g.rules.countdown>0)g.step()
-    expect(g.rules.save).toBeCloseTo(15);expect(g.rules.totalRevives).toBe(0)
-    run(g,9);expect(g.ballBudget).toBe(3);expect(g.director.recoveries).toBe(0)
-    // All three physical balls draining in the same substep reserve exactly three replacements.
+  it('倒数中漏球可开齐三球；部署后逐颗漏球只减不补，即使中途关闭多球',()=>{
+    const g=new Pinball(),ball=free(g);g.rules.startMultiball();run(g,.3)
+    Object.assign(ball,{x:0,y:.4});g.step();expect(g.ballBudget).toBe(3)
+    expect(g.director.queue.some(s=>s.ballId===ball.id&&s.reason==='save')).toBe(true)
+    for(let i=0;i<6000&&g.balls.filter(b=>b.mode==='play').length<3;i++)g.step()
+    expect(g.balls.filter(b=>b.mode==='play')).toHaveLength(3);expect(g.rules.save).toBe(0)
+    g.rules.multiballEnabled=false
+    for(const remaining of [2,1]){
+      Object.assign(g.balls[0],{mode:'play',x:0,y:.4});g.step()
+      expect(g.ballBudget).toBe(remaining);expect(g.pendingSpawns).toBe(0)
+      expect(g.rules.multiball).toBe(remaining>1)
+      g.rules.startMultiball();g.step();expect(g.ballBudget).toBe(remaining)
+    }
+    expect(g.rules.ball).toBe(1);expect(g.rules.totalRevives).toBe(0)
+  })
+  it('重叠终极战只升级防线；三球同帧全漏仅结算一次',()=>{
+    const g=new Pinball();free(g);g.rules.startMultiball();
+    for(let i=0;i<6000&&g.balls.filter(b=>b.mode==='play').length<3;i++)g.step()
+    expect(g.balls.filter(b=>b.mode==='play')).toHaveLength(3)
+    g.rules.stage=3;g.rules.progress=2;g.rules.hit('ramp',0,0);g.step()
+    expect(Math.max(g.rules.post,g.rules.postRequested)).toBe(12);expect(g.rules.kickbacks).toEqual([true,true])
+    expect(g.rules.totalMultiballs).toBe(1);expect(g.rules.save).toBe(0)
     g.director.inventory.forEach((b,i)=>Object.assign(b,{mode:'play',x:i-1,y:.4,vx:0,vy:0}))
-    g.step();expect(g.ballBudget).toBe(3);expect(g.pendingSpawns).toBe(3)
-    expect(g.rules.totalRevives).toBe(0)
-    g.rules.startMultiball(15);g.step();expect(g.ballBudget).toBe(3)
-    expect(new Set([...g.director.queue,...(g.director.current?[g.director.current]:[])].map(s=>s.ballId)).size).toBe(3)
+    g.step();expect(g.ballBudget).toBe(1);expect(g.pendingSpawns).toBe(1)
+    expect(g.rules.multiball).toBe(false);expect(g.rules.onExtraBall).toBe(true)
+    expect(g.director.queue[0].reason).toBe('normal')
   })
   it('Tilt 归还已装未发球并取消队列，绝不减少在场球身份',()=>{
     const g=new Pinball(),b=free(g);g.rules.startMultiball();run(g,.8)
@@ -97,7 +110,7 @@ describe('固定三球与唯一发球道',()=>{
     b.y=.4;g.step();expect(g.rules.ball).toBe(2);expect(g.ballBudget).toBe(1)
     run(g,.01);expect(g.rules.coreHits).toBe(0)
     for(let i=0;i<3;i++)g.rules.hit('target',0,0,i)
-    g.rules.hit('core',CORE.x,CORE.y);g.rules.tick(.2,false);g.rules.hit('core',CORE.x,CORE.y)
+    for(let i=0;i<4;i++){g.rules.hit('core',CORE.x,CORE.y);g.rules.tick(.45,false)}
     expect(g.rules.multiball).toBe(true);expect(g.rules.countdown).toBe(1.2)
   })
 })

@@ -205,26 +205,41 @@ try {
   assert.equal((await state()).game.ball,ballBefore+1)
   assert.equal((await state()).game.balls.length,1)
 
-  // Break each physical armor plate, then hit the exposed circle twice.
+  // Strike the actual armor and exposed circle, one cooldown apart.
   await page.keyboard.press('r')
   await page.evaluate(()=>window.__pinballDebug.holdFrame(true))
   for(let i=0;i<3;i++)await page.evaluate(index=>{const a=window.__pinballDebug;a.armorShot(index);a.advance(.10)},i)
   assert.equal((await state()).game.armor,0)
-  for(let i=0;i<2;i++)await page.evaluate(()=>{const a=window.__pinballDebug;a.coreShot();a.advance(.25)})
+  const coreStrike=()=>page.evaluate(()=>{const a=window.__pinballDebug;a.coreShot();a.advance(.46)})
+  for(let n=1;n<=3;n++){
+    await coreStrike()
+    await wait(n=>document.querySelector('#core-status').textContent==='核心充能 '+n+'/4',n)
+    assert(!(await state()).game.multiball)
+  }
+  await coreStrike()
   const melted=await state()
   assert(melted.game.countdown>0&&melted.game.multiball)
   assert.equal(melted.game.balls.length+melted.game.pending,3)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(4.8);a.rampShot();a.advance(.8)})
-  await wait(()=>{
-    const g=window.__pinballDebug.snapshot().game
-    return g.multiball&&g.balls.length===3&&g.balls.some(b=>b.z>.45)&&document.querySelector('#core-status').textContent.includes('三球')
-  })
+  const rewardBanner='★ 奖励模式 · 超新星三球（3 球同场 · 大奖开启）'
+  const waitReward=()=>wait(title=>document.querySelector('#major-event.reward.visible')?.textContent===title,rewardBanner)
+  await waitReward()
+  await wait(()=>document.querySelector('#core-status').textContent==='★ 三球增援 1/3')
+  await page.evaluate(()=>window.__pinballDebug.advance(.8))
+  await wait(()=>window.__pinballDebug.snapshot().game.countdown===0)
+  await waitReward()
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(2);a.rampShot();a.advance(.66)})
+  await wait(()=>document.querySelector('#core-status').textContent==='★ 三球奖励 · 场上 3/3')
   const multi=await state()
-  assert(multi.game.save>5)
+  assert(multi.game.multiball&&multi.game.balls.some(b=>b.z>.45)&&multi.game.post&&multi.game.save===0)
+  await waitReward()
+  assert(await page.evaluate(()=>document.querySelector('#major-event').getBoundingClientRect().bottom<=document.querySelector('#table-view canvas').getBoundingClientRect().top))
   assert(await page.evaluate(()=>{const value=document.querySelector('#campaign-status'),label=value.previousElementSibling,range=document.createRange();range.selectNodeContents(value);const r=range.getBoundingClientRect();return r.left>=label.getBoundingClientRect().right+4&&r.right<=value.parentElement.getBoundingClientRect().right+.1}),'战役文字必须与状态值分开')
   await screen('05-multiball.png')
   await page.evaluate(()=>window.__pinballDebug.advance(3))
   assert((await state()).game.jackpot>0)
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.1)})
+  await wait(()=>document.querySelector('#core-status').textContent==='★ 三球奖励 · 场上 2/3')
+  assert.equal((await state()).game.pending,0)
 
   // Both restart entry points must synchronously clear old scheduled audio.
   for(const method of ['key','button']){
@@ -299,6 +314,23 @@ try {
   await page.keyboard.down('Space')
   await wait(()=>{const g=window.__pinballDebug.snapshot().game;return g.started&&!g.over&&!g.charging})
   await page.keyboard.up('Space');assert.equal((await state()).game.launches,0)
+  await page.locator('#settings-toggle').click()
+  assert(await page.getByLabel('多球模式').isChecked())
+  await page.getByLabel('多球模式').uncheck()
+  await page.reload()
+  await wait(()=>window.__pinballDebug?.snapshot().game.multiballEnabled===false)
+  await page.locator('#settings-toggle').click()
+  assert(!await page.getByLabel('多球模式').isChecked())
+  await page.getByRole('button',{name:'关闭设置'}).click()
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.holdFrame(true)
+    for(let i=0;i<3;i++){a.armorShot(i);a.advance(.10)}
+    for(let i=0;i<4;i++){a.coreShot();a.advance(.46)}
+  })
+  await wait(()=>document.querySelector('#major-event.reward.visible')?.textContent.includes('星核过载'))
+  const single=(await state()).game
+  assert(!single.multiball&&single.pending===0&&single.balls.length===1&&single.overdrive>14&&single.score>=25000&&single.post&&single.shields.every(Boolean))
+  await page.evaluate(()=>window.__pinballDebug.advance(3.21))
+  await wait(()=>!document.querySelector('#major-event.reward.visible'))
   await context.close()
 
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true })
@@ -327,7 +359,7 @@ try {
   assert.deepEqual(foreign, [])
   const report={chrome:browser.version(),painted,desktop:{firstScore:playing.game.score,flips:playing.game.flips,
     upperVelocity:upper.game.balls[0],centerDrain:[ballBefore,ballBefore+1],multiballScore:multi.game.score,balls:multi.game.balls.length},
-    v6:{inventory:initial.game.inventory,renderInfo:initial.renderInfo,restartAudioReset:true,backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
+    v6:{inventory:initial.game.inventory,renderInfo:initial.renderInfo,rewardBanner,fieldCounts:[3,2],singleOverload:true,multiballPreferencePersisted:true,restartAudioReset:true,backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
     mobile:'触屏开局、挡板、发球通过',errors,foreign,shots}
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))
