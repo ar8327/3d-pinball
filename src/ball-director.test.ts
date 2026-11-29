@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest'
 import {BallDirector} from './ball-director'
-import {Pinball,STEP} from './physics'
-import {PLUNGER,SHOOTER_GATE,LANE_LINE,LANES,BUMPERS,RADIUS,SCOOP,CORE} from './table'
+import {Pinball,STEP,MAX_SPEED} from './physics'
+import {PLUNGER,SHOOTER_GATE,LANE_LINE,LANES,BUMPERS,RADIUS,SCOOP,CORE,OUTLANE_LINE,rampAt} from './table'
 const run=(g:Pinball,seconds:number)=>{for(let i=0;i<Math.ceil(seconds/STEP);i++)g.step()}
 const free=(g:Pinball)=>{g.start();const b=g.balls[0];Object.assign(b,{mode:'play',x:0,y:8,vx:0,vy:0});return b}
 
@@ -50,6 +50,32 @@ describe('固定三球与唯一发球道',()=>{
     d.gate='CLOSING';d.gateAngle=1.0
     d.tick(.1,1,()=>{});expect(d.gateAngle).toBe(1)
     b.x=0;b.y=8;d.tick(.1,1.1,()=>{});expect(d.gate).toBe('CLOSED')
+  })
+  it('VERIFY_EMPTY 单独计满 .10s，原服务球折返会重新计时',()=>{
+    const d=new BallDirector(),b=d.inventory[0]
+    let time=0
+    const tick=()=>d.tick(STEP,time+=STEP,()=>{})
+    Object.assign(b,{mode:'play',x:0,y:8})
+    tick();expect(d.lane).toBe('CLEARING_EXIT')
+    tick();expect(d.lane).toBe('VERIFY_EMPTY')
+    for(let i=0;i<59;i++)tick()
+    expect(d.lane).toBe('VERIFY_EMPTY')
+    b.y=19;tick();b.y=8
+    for(let i=0;i<59;i++)tick()
+    expect(d.lane).toBe('VERIFY_EMPTY')
+    tick();expect(d.lane).toBe('EMPTY')
+  })
+  it('增援球回滚只重新落座，已启动的 12s 保球仍正常倒数',()=>{
+    const g=new Pinball();free(g);g.rules.startMultiball(12)
+    run(g,1.21)
+    expect(g.director.current?.reason).toBe('reinforcement')
+    const b=g.director.inventory[g.director.current!.ballId]
+    expect(b.mode).toBe('shooter')
+    Object.assign(b,{y:PLUNGER.y+.001,vy:-2})
+    const before=g.rules.save
+    expect(before).toBeGreaterThan(11.9)
+    g.step()
+    expect(b.mode).toBe('ready');expect(g.rules.save).toBe(before-STEP)
   })
   it.each([[12,15],[15,12]])('重叠保护 %i/%i 取大值，倒数漏球仍保留三颗预算',(a,b)=>{
     const g=new Pinball(),ball=free(g);g.rules.startMultiball(a);run(g,.3);g.rules.startMultiball(b)
@@ -113,6 +139,39 @@ describe('设备独占与独立接触反馈',()=>{
     engine.pairs(new Map([a,b].map(b=>[b.id,{x:b.x,y:b.y,z:0}])))
     expect(Math.hypot(a.x-b.x,a.y-b.y)).toBeGreaterThanOrEqual(2*RADIUS)
     expect(a.mode).toBe('play')
+  })
+  it('斜坡低端扫中自由球，只由自由球分离和反弹，不污染下一子步轨速',()=>{
+    for(const [rampId,incoming] of [[0,7.6],[1,27]]){
+      const g=new Pinball(),reference=new Pinball()
+      const ramp=g.director.inventory[rampId],other=g.director.inventory[1-rampId],alone=reference.balls[0]
+      const pose={...rampAt(.01),mode:'ramp',t:.01,pathSpeed:5}
+      Object.assign(ramp,pose);Object.assign(alone,pose)
+      const start={x:ramp.x,y:ramp.y,z:ramp.z}
+      g['move'](ramp);reference['move'](alone)
+      expect(ramp.z).toBeLessThan(2*RADIUS)
+      // Head-on sweep crosses the first-contact point within this substep.
+      Object.assign(other,{mode:'play',x:ramp.x,y:ramp.y+2*RADIUS-.003,z:0,vx:0,vy:-incoming})
+      const previous=new Map([[ramp.id,start],[other.id,{x:start.x,y:other.y+incoming*STEP,z:0}]])
+      g['pairs'](previous)
+      expect(ramp).toMatchObject({x:alone.x,y:alone.y,vx:alone.vx,vy:alone.vy,mode:'ramp'})
+      expect(other.y-ramp.y).toBeGreaterThanOrEqual(2*RADIUS)
+      expect(other.vy).toBeCloseTo(Math.min(MAX_SPEED,ramp.vy+.88*(ramp.vy+incoming)),6)
+      expect(Math.hypot(other.vx,other.vy)).toBeLessThanOrEqual(MAX_SPEED)
+      g['move'](ramp);reference['move'](alone)
+      expect([ramp.vx,ramp.vy]).toEqual([alone.vx,alone.vy])
+    }
+  })
+  it('左右外道在险救计分冷却内连救，仍按次发出对应侧的激光事件',()=>{
+    const g=new Pinball(),b=free(g);g.rules.shield()
+    for(const [index,x] of [-5.05,3.60].entries()){
+      Object.assign(b,{x,y:OUTLANE_LINE+.001,vx:0,vy:-3})
+      g.step()
+      expect(b.vy).toBe(16)
+      expect(g.rules.events.filter(e=>e.cue==='kickFire').at(-1)).toMatchObject({x:b.x,y:b.y,index})
+    }
+    expect(g.time).toBeLessThan(.8)
+    expect(g.rules.events.filter(e=>e.cue==='kickFire')).toHaveLength(2)
+    expect(g.rules.closeSaves).toBe(1)
   })
   it('运输故障仅复位一次，第二次暂停留住球权',()=>{
     const d=new BallDirector();d.fire(0,.6)

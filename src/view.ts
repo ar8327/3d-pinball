@@ -471,9 +471,9 @@ export class TableView {
       this.bumperCaps.push(cap); this.bumperFlashes.push(f)
     })
     LANES.forEach(x=>{
-      const f=this.flash(PALETTE.amber,x,18.35,.3,.22)
-      this.box(x,18.64,.025,.72,.25,.06,this.dark)
-      this.box(x,18.65,.06,.51,.11,.061,f.material,this.stage,false)
+      const f=this.flash(PALETTE.amber,x,18.78,.3,.22)
+      this.box(x,18.78,.025,.72,.25,.06,this.dark)
+      this.box(x,18.78,.06,.51,.11,.061,f.material,this.stage,false)
       this.laneFlashes.push(f)
     })
     TARGETS.forEach((p,i)=>{

@@ -60,7 +60,7 @@ export class BallDirector {
   request(b:Ball,reason:ServeReason,notBefore:number){
     const existing=this.queue.find(s=>s.ballId===b.id)??(this.current?.ballId===b.id?this.current:undefined)
     if(existing&&b.mode!=='play'&&b.mode!=='trough')return existing
-    if(this.current?.ballId===b.id){this.current=undefined;this.lane='VERIFY_EMPTY';this.stable=0}
+    if(this.current?.ballId===b.id){this.current=undefined;this.transition('VERIFY_EMPTY')}
     Object.assign(b,body());b.mode='queued'
     const s:Serve={ballId:b.id,id:++this.serial,epoch:this.epoch,reason,notBefore,retries:0}
     b.serveId=s.id;this.queue.push(s)
@@ -82,14 +82,18 @@ export class BallDirector {
     for(const s of this.queue)this.retire(this.inventory[s.ballId])
     this.queue.length=0
     if(this.current&&['RESERVED','LOADING','SEATED'].includes(this.lane)){
-      this.retire(this.inventory[this.current.ballId]);this.current=undefined;this.lane='VERIFY_EMPTY'
+      this.retire(this.inventory[this.current.ballId]);this.current=undefined;this.transition('VERIFY_EMPTY')
     }
     this.record(time,'cancel')
   }
   private record(time:number,event:string){
     this.log.push({time,epoch:this.epoch,device:'shooter_lane',event,ballId:this.current?.ballId,serveId:this.current?.id})
   }
-  private transition(state:LaneState,time:number){this.lane=state;this.phaseTime=0;this.record(time,state)}
+  private transition(state:LaneState,time?:number){
+    this.lane=state;this.phaseTime=0
+    if(state==='VERIFY_EMPTY')this.stable=0
+    if(time!==undefined)this.record(time,state)
+  }
   channelClear(except=-1){
     return this.balls.every(b=>b.id===except||b.z>.75||!(b.mode==='shooter'||b.mode==='orbit'||b.mode==='ready'||
       b.x>4.48-RADIUS-.10&&b.y>PLUNGER.y-.4||b.y>18.05-RADIUS-.10))
@@ -121,7 +125,8 @@ export class BallDirector {
     if(this.fault)return
     this.phaseTime+=dt
     const own=this.current?this.inventory[this.current.ballId]:undefined
-    const clear=this.channelClear(own?.id)
+    const exiting=this.lane==='CLEARING_EXIT'||this.lane==='VERIFY_EMPTY'
+    const clear=this.channelClear(exiting?undefined:own?.id)
     this.stable=clear?this.stable+dt:0
     if(this.gate==='OPENING'){
       this.gateAngle=Math.min(1.37,this.gateAngle+dt*35)
@@ -153,8 +158,8 @@ export class BallDirector {
         if(Math.abs(p-this.progress)>.05){this.progress=p;this.lastProgress=time}
         if(time-this.lastProgress>4||time-this.transportTime>4&&own.mode==='orbit')this.recover(time)
       }
-    }else if(this.lane==='CLEARING_EXIT'&&this.channelClear()&&this.gate==='CLOSED')this.transition('VERIFY_EMPTY',time)
-    else if(this.lane==='VERIFY_EMPTY'&&this.channelClear()&&this.stable>=.10&&this.gate==='CLOSED'){
+    }else if(this.lane==='CLEARING_EXIT'&&clear&&this.gate==='CLOSED')this.transition('VERIFY_EMPTY',time)
+    else if(this.lane==='VERIFY_EMPTY'&&clear&&this.stable+Number.EPSILON>=.10&&this.gate==='CLOSED'){
       this.current=undefined;this.transition('EMPTY',time)
     }
     // A fixture may move a seated ball; reconcile the lane from the physical inventory.

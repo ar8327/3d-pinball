@@ -232,7 +232,10 @@ export class Pinball {
     if (b.mode === 'ready') return
     if (b.mode === 'shooter') {
       b.vy-=GRAVITY*STEP;b.y+=b.vy*STEP
-      if(b.y<=PLUNGER.y&&b.vy<0){b.y=PLUNGER.y;b.vy=0;b.mode='ready';this.rules.skill=this.rules.save=0;this.launchProtection=false}
+      if(b.y<=PLUNGER.y&&b.vy<0){
+        b.y=PLUNGER.y;b.vy=0;b.mode='ready'
+        if(this.director.current?.reason==='normal'){this.rules.skill=0;this.launchProtection=false}
+      }
       if(b.y>=SHOOTER_ARC_START){b.y=SHOOTER_ARC_START;b.mode='orbit';b.t=0;b.pathSpeed=b.vy}
       return
     }
@@ -530,14 +533,16 @@ export class Pinball {
         if(!this.shieldActive(index)||(b.x-edgeX)*side<RADIUS+.04)continue
         b.vx=-side*1.85;b.vy=16
         if(this.guarantee?.active)this.guarantee.shields[index]=false
-        this.rules.kickbacks[index]=false;this.rules.closeSave(b.x,b.y);break
+        this.rules.kickbacks[index]=false;this.rules.emit('kickFire',undefined,b.x,b.y,index)
+        this.rules.closeSave(b.x,b.y);break
       }
     }
   }
   private pairs(previous: Map<number,{x:number;y:number;z:number}>) {
     for (let i=0;i<this.balls.length;i++) for (let j=i+1;j<this.balls.length;j++) {
       const a = this.balls[i], b = this.balls[j], pa = previous.get(a.id)!, pb = previous.get(b.id)!
-      if(!pa||!pb||Math.abs(a.z-b.z)>=RADIUS*2)continue
+      const freeA=a.mode==='play',freeB=b.mode==='play'
+      if((!freeA&&!freeB)||!pa||!pb||Math.abs(a.z-b.z)>=RADIUS*2)continue
       const dx = a.x-b.x, dy = a.y-b.y
       const hit = sweepCircle(pa.x-pb.x,pa.y-pb.y,dx-(pa.x-pb.x),dy-(pa.y-pb.y),0,0,RADIUS*2)
       const length = Math.hypot(dx,dy)
@@ -545,17 +550,19 @@ export class Pinball {
       const nx = hit?.nx ?? (length?dx/length:1), ny = hit?.ny ?? (length?dy/length:0)
       const speed = (a.vx-b.vx)*nx+(a.vy-b.vy)*ny
       if (hit && hit.t > 0) {
-        a.x = lerp(pa.x,a.x,hit.t); a.y = lerp(pa.y,a.y,hit.t)
-        b.x = lerp(pb.x,b.x,hit.t); b.y = lerp(pb.y,b.y,hit.t)
+        if(freeA){a.x=lerp(pa.x,a.x,hit.t);a.y=lerp(pa.y,a.y,hit.t)}
+        if(freeB){b.x=lerp(pb.x,b.x,hit.t);b.y=lerp(pb.y,b.y,hit.t)}
       }
-      const correction = Math.max(0,(RADIUS*2-((a.x-b.x)*nx+(a.y-b.y)*ny))*.5)+.001
-      a.x += nx*correction; a.y += ny*correction; b.x -= nx*correction; b.y -= ny*correction
+      // Only free bodies share the separation and the relative normal impulse.
+      const share=freeA && freeB ? .5 : 1
+      const correction=(Math.max(0,RADIUS*2-((a.x-b.x)*nx+(a.y-b.y)*ny))+.002)*share
+      if(freeA){a.x+=nx*correction;a.y+=ny*correction}
+      if(freeB){b.x-=nx*correction;b.y-=ny*correction}
       if(speed<0){
+        const impulse=-speed*1.88*share
+        if(freeA){a.vx+=nx*impulse;a.vy+=ny*impulse;this.cap(a)}
+        if(freeB){b.vx-=nx*impulse;b.vy-=ny*impulse;this.cap(b)}
         for(const ball of [a,b])if(['orbit','leftOrbit','rightOrbit'].includes(ball.mode))ball.mode='play'
-      }
-      if (speed < 0) {
-        const impulse = -speed*.94
-        a.vx += nx*impulse; a.vy += ny*impulse; b.vx -= nx*impulse; b.vy -= ny*impulse
       }
     }
   }

@@ -58,9 +58,9 @@ export const HUB = {x:LOWER_CENTER,y:6.52}
 export const INSERTS = {
   core:{x:CORE.x,y:10.85,az:0},
   warp:{x:-2.35,y:11.15,az:.32},
-  orbit:{x:-4.06,y:8.85,az:-.55},
-  scoop:{x:-3.90,y:10.75,az:-.12},
-  shield:{x:3.35,y:8.45,az:-Math.PI/2},
+  orbit:{x:-4.35,y:7.65,az:-.45},
+  scoop:{x:-3.88,y:10.88,az:-.12},
+  shield:{x:3.42,y:9.25,az:-Math.PI/2},
   spinner:{x:1.68,y:11.65,az:0},
   rightOrbit:{x:3.70,y:11.65,az:0},
 } as const
