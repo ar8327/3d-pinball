@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 await mkdir('.verify',{recursive:true})
 const outfile=resolve(process.argv.includes('--baseline')?'.verify/baseline-engine.mjs':'.verify/audit-engine.mjs')
-let entry='src/trajectory-audit.ts'
+let entry='src/v6-audit.ts'
 if(process.argv.includes('--baseline')){
   await mkdir('.verify/baseline',{recursive:true})
   for(const name of ['physics.ts','table.ts','collision.ts','rules.ts','trajectory-audit.ts']){
@@ -14,13 +14,22 @@ if(process.argv.includes('--baseline')){
   entry='.verify/baseline/trajectory-audit.ts'
 }
 await build({entryPoints:[entry],outfile,bundle:true,platform:'node',format:'esm'})
-const {runAudit,auditFailures}=await import(pathToFileURL(outfile).href)
+const {runAudit,auditFailures,coverageAudit,coneAudit,coverageFailures,returnAudit}=await import(pathToFileURL(outfile).href)
 const result=runAudit(process.argv.includes('--holdout'))
 const label=process.argv.find(x=>x.startsWith('--label='))?.split('=')[1]??'latest'
+const errors=auditFailures(result)
+if(coverageAudit){
+  result.coverage=coverageAudit(process.argv.includes('--holdout'))
+  result.cones=coneAudit(process.argv.includes('--holdout'))
+  result.returnAudit=returnAudit(result)
+  errors.push(...coverageFailures(result.coverage,result.cones))
+  if(result.returnAudit.failures.length)errors.push('复活全链路回放')
+}
+result.failures=errors
 await writeFile(`.verify/audit-${label}.json`,JSON.stringify(result,null,2))
+if(result.coverage)console.log(JSON.stringify({coverage:result.coverage.sectors.map(({rows,...s})=>s),weak:(({rows,...s})=>s)(result.coverage.weak),cones:(({rows,...s})=>s)(result.cones),returns:(({rows,...s})=>s)(result.returnAudit)},null,2))
 console.log(JSON.stringify({scan:result.scan,active:result.active,handsOff:result.handsOff,full:result.full},null,2))
 if(!process.argv.includes('--measure')){
-  const errors=auditFailures(result)
   if(errors.length)throw Error(errors.join('、'))
 }
 const traces=result.flights.scan.map((r,i)=>{

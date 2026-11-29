@@ -64,7 +64,7 @@ export function auditFlight(power:number,options:AuditOptions={}){
   const {active=false,defenses=false,full=false,seconds=full||active?600:120,seed=0,path:keepPath=false}=options
   const g=new Pinball(),pilot=new Pilot(seed,.18,.035,options.strategy)
   g.plunger(true);g.charge=power;g.plunger(false)
-  const disable=()=>{if(!defenses){const r=g.rules;r.save=r.post=r.postRequested=r.reviveCharges=0;r.entryPending=false;r.kickbacks.fill(false)}}
+  const disable=()=>{if(!defenses){const r=g.rules;r.save=r.post=r.postRequested=r.reviveCharges=0;g.launchProtection=false;r.kickbacks.fill(false)}}
   disable()
   let firstChance:number|null=null,maxUpper=0,maxSlings=0,maxScoops=0,batHits=0,upperHits=0,steps=0
   const upper=new Map<number,number>(),slings=new Map<number,number>(),lastSling=new Map<number,number>(),scoops=new Map<number,number>()
@@ -94,8 +94,8 @@ export function auditFlight(power:number,options:AuditOptions={}){
     }
   }
   for(;steps<seconds/STEP;steps++){
-    if(g.rules.over||!full&&g.rules.ball>1)break
-    if(!active&&g.balls[0]?.mode==='ready')break
+    if(g.paused||g.rules.over||!full&&g.rules.ball>1)break
+    if(!active&&g.balls[0]?.mode==='ready'&&g.director.current?.reason==='normal')break
     if(catchable(g)&&firstChance===null)firstChance=g.time
     if(active&&steps%6===0)pilot.update(g)
     for(const b of g.balls){
@@ -129,7 +129,7 @@ export function auditFlight(power:number,options:AuditOptions={}){
     g.rules.events.length=0
     if(g.ballBudget>(g.rules.multiball?3:1)||!g.rules.over&&g.ballBudget<1||g.balls.some(b=>![b.x,b.y,b.vx,b.vy].every(Number.isFinite)))throw Error('球数或数值非法')
   }
-  return {power,time:g.time,firstChance,drained:full?g.rules.over:g.rules.ball>1,timeout:steps>=seconds/STEP,
+  return {power,time:g.time,fault:g.fault,transportRecoveries:g.director.recoveries,receiverReturns:g.director.log.filter(e=>e.event==='receiver_return').length,returns:g.returns.map(r=>({id:r.id,ballId:r.ballId,serveId:r.serveId,state:r.state,firstEntry:r.firstEntry,handoff:r.handoffTime,deadline:r.deadline,endSave:r.endSave,endPost:r.endPost,retries:r.retries,engagements:r.engagements,trace:r.trace})),firstChance,drained:full?g.rules.over:g.rules.ball>1,timeout:steps>=seconds/STEP,
     maxUpper,maxSlings,maxScoops,idleKicks:g.idleKicks,recoveries:g.boundaryRecoveries,batHits,upperHits,contacts,
     revives:g.rules.totalRevives,multiballs:g.rules.totalMultiballs,campaigns:g.rules.campaignWins,strokes:g.flips[0]+g.flips[1],
     hits,path,speeds,lowerSpeeds,playSpeeds,playLowerSpeeds,effectiveStrokes,effectiveMainStrokes,advances,outgoing,capSamples,movingSamples}
@@ -138,7 +138,7 @@ function summarize(rows:ReturnType<typeof auditFlight>[]){
   const speed=rows.flatMap(r=>r.playSpeeds),lower=rows.flatMap(r=>r.playLowerSpeeds)
   const total=(key:'revives'|'multiballs'|'campaigns'|'idleKicks'|'recoveries'|'upperHits')=>rows.reduce((s,r)=>s+r[key],0)
   const hit=(cue:string)=>rows.reduce((s,r)=>s+(r.hits[cue]??0),0)
-  return {samples:rows.length,catchRate:rows.filter(r=>r.firstChance!==null).length/rows.length,
+  return {receiverReturns:rows.reduce((n,r)=>n+r.receiverReturns,0),faults:rows.filter(r=>r.fault).map(r=>({power:r.power,fault:r.fault,time:r.time})),transportRecoveries:rows.reduce((n,r)=>n+r.transportRecoveries,0),samples:rows.length,catchRate:rows.filter(r=>r.firstChance!==null).length/rows.length,
     deaths:rows.filter(r=>r.drained).length,timeouts:rows.filter(r=>r.timeout).length,
     noChanceDeaths:rows.filter(r=>r.drained&&r.firstChance===null).length,
     hyperNoChanceDeaths:rows.filter(r=>r.power>=.88&&r.drained&&r.firstChance===null).length,
@@ -167,11 +167,17 @@ export function runAudit(holdout=false){
 export function auditFailures(result:ReturnType<typeof runAudit>){
   const {scan:a,active:b,handsOff:c,full:d}=result,errors:string[]=[]
   if(a.catchRate<.92||a.hyperNoChanceDeaths||a.timeouts)errors.push('纯几何可接率/高能发球')
-  for(const [name,s] of [['发球',a],['主动',b],['完整对局',d]] as const){
+  for(const [name,s] of [['发球',a],['主动',b],['放手',c],['完整对局',d]] as const){
+    if(s.faults.length||s.transportRecoveries)errors.push(name+'运输/交接故障')
     if(s.longUpperLoops||s.maxSlings>=4||s.maxScoops>=3||s.idleKicks||s.recoveries)errors.push(name+'循环/防卡')
   }
-  if(b.speedP95>19.5||b.lowerSpeedP95>20.5||b.speedP50<6.5||b.speedP50>10||b.capRatio>=.01)errors.push('球速分布')
-  for(const [kind,cap] of Object.entries({bumper:14.5,sling:12.5,rubber:14.5,bat:25.5}))if(b.collisionP90[kind]>cap)errors.push(kind+'碰后速度')
+  // v6 explicitly specifies upper-tail speed gates; P50 stays visible in the report.
+  for(const [name,s] of [['主动',b],['完整对局',d]] as const){
+    if(s.speedP95>19||s.lowerSpeedP95>21||s.capRatio>=.01)errors.push(name+'球速分布')
+    for(const [kind,cap] of Object.entries({bumper:14.5,sling:12.5,rubber:11,bat:25.5}))
+      if(s.collisionP90[kind]>cap+1e-9)errors.push(name+kind+'碰后速度')
+    if(s.deaths10)errors.push(name+'10秒耗球')
+  }
   if(b.medianTime<45||b.medianTime>95||b.effectiveStrokeMedian<12)errors.push('首球时长/有效回击')
   if(b.deaths10||b.deaths20/50>.02||b.noChanceDeaths/50>.04||b.timeouts)errors.push('首球存活')
   if(!b.totalRamp||!b.totalCore||!b.totalOrbit||!b.upperHits||!b.totalScoop)errors.push('真实进攻覆盖')

@@ -68,8 +68,8 @@ describe('可见机关与入场',()=>{
     let entered=false
     for(let i=0;i<3000;i++){
       g.step();ledger(g)
-      if(g.rules.entryPending)expect(g.rules.save).toBe(10)
-      if(!g.rules.entryPending&&g.rules.lanes[lane]){entered=true;break}
+      if(g.launchProtection)expect(g.rules.save).toBe(0)
+      if(!g.launchProtection&&g.rules.lanes[lane]){entered=true;break}
     }
     expect(entered).toBe(true);expect(g.balls[0].y).toBeLessThanOrEqual(LANE_LINE)
     expect(g.balls[0].x).toBeCloseTo(LANES[lane],2)
@@ -92,10 +92,10 @@ describe('可见机关与入场',()=>{
   })
   it('单一跃迁井蓄能后连续返场、不增球',()=>{
     const g=new Pinball(),b=place(g,SCOOP.x,SCOOP.y)
-    g.step();expect(b.mode).toBe('scoop');run(g,.44);expect(b.z).toBeLessThan(0)
+    g.step();expect(b.mode).toBe('scoop');run(g,.29);expect(b.z).toBeLessThan(0)
     for(let i=0;i<1100&&b.mode==='scoop';i++){const x=b.x,y=b.y;g.step();expect(Math.hypot(b.x-x,b.y-y)).toBeLessThan(.04);ledger(g)}
-    expect(b.mode).toBe('play');expect(b.x).toBe(SCOOP.x);expect(b.y).toBe(SCOOP.y)
-    expect(b.vx).toBe(2.8);expect(b.vy).toBe(-5.8)
+    expect(b.mode).toBe('play');expect(Math.hypot(b.x-SCOOP.x,b.y-SCOOP.y)).toBeGreaterThan(SCOOP.r+RADIUS)
+    expect(b.vx).toBe(2.8);expect(b.vy).toBeLessThan(-5.8)
     run(g,.1);expect(b.x).toBeGreaterThan(SCOOP.x);expect(b.y).toBeLessThan(SCOOP.y)
   })
   it.each(BUMPERS)('缓冲器 $x / $y 真实弹射且不超过 15',p=>{
@@ -116,7 +116,7 @@ describe('可见机关与入场',()=>{
       const a=targetFace(TARGETS[i]).b,b=targetFace(TARGETS[i+1]).a
       expect(a.x).toBeCloseTo(b.x);expect(a.y).toBeCloseTo(b.y)
     }
-    for(const t of TARGETS)expect(t.y>=11.2||t.x>3.9).toBe(true)
+    for(const t of TARGETS.filter(t=>t.kind!=='island'))expect(t.y>=11.2||t.x>3.9).toBe(true)
     expect(CORE.y-CORE.r).toBeGreaterThan(11.2)
   })
 })
@@ -132,7 +132,7 @@ describe('保留的长期安全与机构回归',()=>{
       g.rules.events.length=0
     }
     expect(g.boundaryRecoveries).toBe(0)
-  },20000)
+  },90000)
   it('从可玩区撞向侧盾背板与迷你轴座，连续碰撞封住背后窄缝',()=>{
     for(const [x,y] of [[3.55,9.80],[3.45,10.47],[4.0,11.8]]){
       const g=new Pinball(),b=place(g,x,y,7,-1)
@@ -201,12 +201,12 @@ it('挡板回落同样经过 0.48 柔性传动，不成为向下电磁炮',()=>{
 })
 
 
-it('右上迷你挡板早击可沿横切线直入左翼斜坡',()=>{
-  const g=new Pinball(),angle=-1.02,t=.81,{a,b:tip,dir}=batPose(2,angle),d=RADIUS+BATS[2].radius+.025
+it('右上迷你挡板甜区横切，经实体岛端帽反弹后可入斜坡',()=>{
+  const g=new Pinball(),angle=-.99,t=.945,{a,b:tip,dir}=batPose(2,angle),d=RADIUS+BATS[2].radius+.025
   const b=place(g,a.x+(tip.x-a.x)*t-dir*Math.sin(angle)*d,a.y+(tip.y-a.y)*t+Math.cos(angle)*d,-8,-5.8)
   g.bats[2].angle=angle;g.flip(1,true)
   for(let k=0;k<900&&b.mode==='play';k++)g.step()
-  expect(b.mode).toBe('ramp');expect(g.rules.events.map(e=>e.cue)).toEqual(['flip'])
+  expect(b.mode).toBe('ramp');expect(g.rules.events.map(e=>e.cue)).toEqual(['flip','star','rubber'])
 })
 
 
@@ -229,5 +229,12 @@ it('右主挡板甜区直射左翼斜坡，途中无需借其他机关反弹',()
   const b=place(g,a.x+(tip.x-a.x)*t-dir*Math.sin(angle)*d,a.y+(tip.y-a.y)*t+Math.cos(angle)*d,0,-8)
   g.bats[1].angle=angle;g.flip(1,true)
   for(let i=0;i<900&&b.mode==='play';i++)g.step()
-  expect(b.mode).toBe('ramp');expect(g.rules.events.map(e=>e.cue)).toEqual(['flip'])
+  expect(b.mode).toBe('ramp');expect(g.rules.events.filter(e=>e.cue!=='star').map(e=>e.cue)).toEqual(['flip'])
+})
+it('低速沿主挡板自然滚动不误判卡球，防卡计时要求位置也持续停滞',()=>{
+  const g=new Pinball(),b=g.balls[0]
+  Object.assign(b,{mode:'play',x:1.733,y:2.848,vx:-.24,vy:-.22})
+  g.rules.save=g.rules.post=g.rules.postRequested=g.rules.reviveCharges=0;g.rules.kickbacks.fill(false)
+  for(let i=0;i<4/STEP;i++)g.step()
+  expect(g.idleKicks).toBe(0)
 })

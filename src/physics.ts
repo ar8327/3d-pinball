@@ -1,8 +1,13 @@
 import { closest, sweepArc, sweepCapsule, sweepCircle } from './collision'
 import type { Hit } from './collision'
-import { Rules } from './rules'
-import { ARCS, BATS, BUMPERS, CORE, DRAIN_LINE, EXTRA_BALL_FEEDS, GRAVITY_POST, LANES, LANE_LINE,
-  LEFT_ORBIT, RIGHT_ORBIT, LOWER, LOWER_CENTER, ORBIT_GATE, OUTLANE_LINE, PLUNGER, POSTS, RADIUS, RAILS, RAMP_END,
+import { Rules, LAUNCH_SAVE } from './rules'
+import { BallDirector } from './ball-director'
+import type { Ball, Mode, Serve } from './ball-director'
+import { arcPath } from './path'
+import { ReturnGuarantee } from './return-guarantee'
+export type { Ball, Mode } from './ball-director'
+import { ARCS, BATS, BUMPERS, SATELLITES, satelliteFacet, STARS, STAR_RADIUS, LEFT_SPINNER, CORE, DRAIN_LINE, GRAVITY_POST, LANES, LANE_LINE,
+  LEFT_ORBIT, RIGHT_ORBIT, OUTLANE_RIGHT_WALL, LOWER, LOWER_CENTER, ORBIT_GATE, SHOOTER_GATE, OUTLANE_LINE, PLUNGER, POSTS, RADIUS, RAILS, RAMP_END,
   RAMP_ENTRY_HALF, RAMP_MOUTH, SPINNER, TARGET_FACE, TARGETS, SHOOTER_ARC_START,
   targetFace, SCOOP, WELL, leftOrbitAt, rightOrbitAt, rampAt, shooterAt, laneForCharge } from './table'
 
@@ -10,12 +15,11 @@ export const STEP = 1/600
 export const GRAVITY = 8.80, MAX_SPEED = 28.0
 export const FLIP_RATE = 22.5, RETURN_RATE = 14.0
 const lerp = (a: number,b: number,t: number) => a+(b-a)*t
-export type Mode = 'ready' | 'shooter' | 'orbit' | 'play' | 'ramp' | 'scoop' | 'leftOrbit' | 'rightOrbit' | 'revive'
-export type Ball = { id:number;x:number;y:number;z:number;vx:number;vy:number;mode:Mode;t:number;duration:number;cooldown:number;lane:number;idle:number;cradle:number;rampEntry:number;pathSpeed:number;hyper:boolean;slingRally:number;lastSling:number }
-export type Contact = Hit & {type:'rail'|'arc'|'bumper'|'bat'|'target'|'post'|'rubber'|'core';i:number}
+export type Contact = Hit & {type:'rail'|'arc'|'bumper'|'bat'|'target'|'post'|'rubber'|'core'|'satellite';i:number}
 type Side = 0 | 1
 type BatIndex = 0 | 1 | 2
 type Paddle = { angle: number; omega: number; held: boolean }
+const rampPath=arcPath(rampAt),leftPath=arcPath(leftOrbitAt),rightPath=arcPath(rightOrbitAt)
 const apron = { x: 5.97, y: 20 }
 
 export function batPose(index:BatIndex,angle:number) {
@@ -24,15 +28,23 @@ export function batPose(index:BatIndex,angle:number) {
 }
 
 export class Pinball {
-  readonly rules: Rules
+  rules: Rules
   readonly bats: Paddle[] = BATS.map(b=>({angle:b.rest,omega:0,held:false}))
-  balls: Ball[] = []
+  readonly director=new BallDirector()
+  guarantee?:ReturnGuarantee
+  readonly returns:ReturnGuarantee[]=[]
+  launchProtection=false
+  fault=''
+  private returnSerial=0
+  get balls(){return this.director.balls}
   started = false
   paused = false
   charging = false
   charge = 0
   spinner = 0
   spinRate = 0
+  leftSpinner=0
+  leftSpinRate=0
   launches = 0
   nudges = 0
   flips = [0,0]
@@ -40,19 +52,20 @@ export class Pinball {
   boundaryRecoveries = 0
   private accumulator = 0
   private clicks = 0
-  private nextId = 1
-  private spare = 0
-  private spareDelay = 0
   idleKicks = 0
   reviveFlash = 0
 
-  constructor(best = 0) { this.rules = new Rules(best); this.serve() }
-
-  private ball(x: number,y: number,vx: number,vy: number,mode: Mode = 'play'): Ball {
-    return { id: this.nextId++, x,y,vx,vy, z: 0,mode,t:0,duration:0,cooldown:0,lane:1,idle:0,cradle:0,rampEntry:0,pathSpeed:0,hyper:false,slingRally:0,lastSling:-1 }
+  constructor(best = 0) { this.rules = new Rules(best) }
+  reset(best=0){
+    this.guarantee?.cancel('GAME_RESET',this.time);this.director.reset();this.rules=new Rules(best)
+    this.guarantee=undefined;this.returns.length=0;this.launchProtection=false;this.fault=''
+    this.started=this.paused=this.charging=false;this.charge=this.launches=this.nudges=this.time=0
+    this.accumulator=this.clicks=this.idleKicks=this.boundaryRecoveries=this.reviveFlash=this.spinner=this.spinRate=this.leftSpinner=this.leftSpinRate=0
+    this.returnPostActive=this.returnPostRequested=false;this.flips=[0,0];this.bats.forEach((b,i)=>{b.angle=BATS[i].rest;b.omega=0;b.held=false})
   }
-  private serve() {
-    this.balls.push(this.ball(PLUNGER.x,PLUNGER.y,0,0,'ready'))
+  private serve(){
+    const b=this.director.inventory.find(b=>b.mode==='trough')!
+    this.director.request(b,'normal',this.time)
   }
   start() { this.started = true; this.paused = false }
   flip(side: Side, down: boolean) {
@@ -67,7 +80,7 @@ export class Pinball {
   }
   plunger(down: boolean) {
     if (down) {
-      if (!this.balls.some(b=>b.mode === 'ready') || this.charging || this.paused) return
+      if (!this.balls.some(b=>b.mode === 'ready') || this.director.current?.reason!=='normal' || this.charging || this.paused || this.rules.tilted) return
       this.start(); this.charging = true; this.charge = 0; this.clicks = 0
       this.rules.emit('charge')
     } else {
@@ -76,7 +89,8 @@ export class Pinball {
       const b = this.balls.find(b=>b.mode === 'ready')
       if (!b || this.paused) { this.charge = 0; return }
       const power = this.charge
-      b.mode = 'shooter'; b.vy = Math.min(29.5,16.8 + 12.7*power); b.lane = laneForCharge(power); b.hyper=power>=.98
+      if(!this.director.fire(this.time,power)){this.charge=0;return}
+      b.lane = laneForCharge(power); b.hyper=power>=.98
       this.charge = 0; this.launches++
       this.rules.launch(b.hyper)
       this.rules.emit('launch',undefined,b.x,b.y,undefined,power)
@@ -97,11 +111,12 @@ export class Pinball {
     while (this.accumulator + 1e-10 >= STEP) { this.step(); this.accumulator -= STEP }
   }
   step() {
+    if(this.paused||this.rules.over)return
     this.time += STEP
-    if(this.rules.over)return
     this.rules.tick(STEP,this.balls.some(b=>['play','ramp','scoop','leftOrbit','rightOrbit'].includes(b.mode)))
-    this.safeMechanisms()
     this.releaseSequence()
+    this.returnProtection()
+    this.safeMechanisms()
     if (this.charging) {
       this.charge = Math.min(1,this.charge+STEP/1.14)
       const detent = Math.floor(this.charge*7)
@@ -119,18 +134,25 @@ export class Pinball {
       this.spinner += this.spinRate*STEP; this.spinRate = Math.max(0,this.spinRate - STEP*(8+this.spinRate*.56))
       if (Math.floor(this.spinner/(2*Math.PI)) > turn) this.rules.hit('spinner', SPINNER.x, SPINNER.y)
     }
-    const previous = this.balls.map(b=>({ x:b.x,y:b.y,free:b.mode === 'play' }))
+    this.leftSpinner+=this.leftSpinRate*STEP;this.leftSpinRate=Math.max(0,this.leftSpinRate-STEP*(8+this.leftSpinRate*.56))
+    const previous = new Map(this.balls.map(b=>[b.id,{x:b.x,y:b.y,z:b.z}]))
     for (const b of this.balls) this.move(b)
     this.pairs(previous)
     this.manageDrains()
+    if(this.director.fault||this.guarantee?.state==='DEVICE_FAULT'){
+      this.fault=this.director.fault||'return_guarantee: handoff_failed';this.paused=true
+    }
+    this.director.assert(this.rules.multiball,this.rules.over)
   }
-  get pendingSpawns() { return this.spare }
-  get ballBudget() { return this.balls.length+this.spare }
+  get pendingSpawns() { return this.director.pending }
+  get ballBudget() { return this.director.budget }
   private safeMechanisms() {
     const occupied=(x:number,y:number,r:number)=>this.balls.some(b=>b.z<.8&&Math.hypot(b.x-x,b.y-y)<r+RADIUS+.18)
     if(this.rules.postRequested&&!occupied(GRAVITY_POST.x,GRAVITY_POST.y,GRAVITY_POST.r)){
       this.rules.post=this.rules.postRequested;this.rules.postRequested=0
     }
+    if(this.returnPostRemaining<=0)this.returnPostActive=this.returnPostRequested=false
+    if(this.returnPostRequested&&!occupied(GRAVITY_POST.x,GRAVITY_POST.y,GRAVITY_POST.r)){this.returnPostActive=true;this.returnPostRequested=false}
     if(this.rules.targetReset>0&&this.rules.targetReset<=STEP){
       const clear=TARGETS.slice(0,3).every(p=>!this.balls.some(b=>{
         if(b.z>.8)return false
@@ -141,50 +163,76 @@ export class Pinball {
       if(clear){this.rules.targets.fill(false,0,3);this.rules.targetReset=0}
     }
   }
-  private autoLaunch(b:Ball){
-    b.mode='shooter';b.t=0;b.vy=25.5;b.lane=1;this.launches++
-    this.rules.emit('launch',undefined,b.x,b.y)
+  private autoLaunch(b:Ball,s:Serve){
+    this.launches++;this.rules.emit('launch',undefined,b.x,b.y)
+    if(this.guarantee?.serveId===s.id)this.guarantee.fired(this.time)
   }
   private releaseSequence(){
     const r=this.rules
-    if(r.tilted){
-      this.spare=0;r.countdown=r.multiRequest=r.save=0
-      if(r.multiball&&this.balls.length<=1)r.endMultiball()
-      else r.multiball=this.balls.length>1
-      if(!this.balls.length){r.settle();if(!r.over)this.serve()}
-      return
+    for(const intent of r.intents.splice(0)){
+      if(intent.kind==='launch')this.launchProtection=!r.multiball
+      else this.director.fill('reinforcement',r.countdown>0?Infinity:this.time)
     }
-    if(r.multiRequest){this.spare=Math.max(0,3-this.balls.length);r.multiRequest=0;this.spareDelay=r.countdown>0?1.2:.36}
+    if(r.tilted){
+      if(this.director.queue.length||this.director.current&&['RESERVED','LOADING','SEATED'].includes(this.director.lane))this.director.cancel(this.time)
+      this.guarantee?.cancel('TILT_CANCELLED',this.time);this.launchProtection=false
+      r.countdown=r.save=0
+      if(r.multiball&&this.ballBudget<=1)r.endMultiball()
+      if(!this.ballBudget){r.settle();if(!r.over)this.serve()}
+    }
     if(r.countdown>0){
       r.countdown=Math.max(0,r.countdown-STEP)
       if(r.countdown===0){
-        r.save=Math.max(r.save,r.multiProtection);r.entryPending=false;r.totalMultiballs++
-        r.emit('multiball','超新星三球 · 星核与斜坡双大奖',CORE.x,CORE.y)
-        this.spareDelay=0
-      }
-      return
-    }
-    if(this.spare>0&&(this.spareDelay-=STEP)<=0){
-      const p=EXTRA_BALL_FEEDS[this.spare%2]
-      if(this.balls.every(b=>b.z>RADIUS*2||Math.hypot(p.x-b.x,p.y-b.y)>RADIUS*2+.18)){
-        const b=this.ball(p.x,p.y,p.vx,p.vy);b.cooldown=.8
-        this.balls.push(b);this.spare--;this.spareDelay=.36
-        r.emit('kickFire',undefined,p.x,p.y)
+        r.save=Math.max(r.save,r.multiProtection);this.launchProtection=false;r.totalMultiballs++
+        for(const service of [...this.director.queue,...(this.director.current?[this.director.current]:[])])if(service.notBefore===Infinity)service.notBefore=this.time
+        r.emit('multiball','超新星三球 · 增援发射中',CORE.x,CORE.y)
       }
     }
+    this.director.tick(STEP,this.time,(b,s)=>this.autoLaunch(b,s))
+  }
+  private returnProtection(){
+    const g=this.guarantee
+    if(!g)return
+    g.tick(this.time)
+    if(!g.active)return
+    const b=this.director.inventory[g.ballId]
+    if(b.mode==='play'&&b.vy<0&&b.y<6.5&&b.y>3.1){
+      const lead=(Math.sqrt(b.vy*b.vy+2*GRAVITY*(b.y-3.1))+b.vy)/GRAVITY
+      const x=b.x+b.vx*lead
+      const reachable=BATS.slice(0,2).some(d=>{
+        const along=(x-d.x)*d.dir
+        return along>-.15&&along<d.length+.15
+      })
+      if(lead>=.215&&reachable)g.handoff(this.time,'catch_envelope: warning>=0.215s')
+    }
+    const remaining=g.handoffTime===null?Math.min(15,g.deadline-this.time):g.endPost-this.time
+    if(remaining>0&&!this.returnPostActive)this.returnPostRequested=true
+  }
+  returnPostActive=false
+  private returnPostRequested=false
+  get returnPostRemaining(){
+    const g=this.guarantee
+    return g?.active?Math.max(0,(g.handoffTime===null?g.deadline:g.endPost)-this.time):0
+  }
+  get postActive(){return (this.rules.postActive||this.returnPostActive)&&!this.rules.tilted}
+  shieldActive(index:number){return !this.rules.tilted&&(this.rules.kickbacks[index]||!!this.guarantee?.active&&this.guarantee.shields[index])}
+  private contact(b:Ball,key:string,x:number,y:number,r:number){
+    if(b.contacts.has(key))return false
+    b.contacts.set(key,{x,y,r});return true
+  }
+  private hit(b:Ball,kind:Parameters<Rules['hit']>[0],x:number,y:number,index=0){
+    const before=this.rules.score
+    this.rules.hit(kind,x,y,index)
+    if(kind!=='lane'&&kind!=='rubber'&&kind!=='kickback'&&kind!=='post'&&this.rules.score>before&&this.guarantee?.ballId===b.id&&this.guarantee.serveId===b.serveId)
+      this.guarantee.hit(this.time,kind+':'+index)
   }
   private move(b: Ball) {
-    b.cooldown = Math.max(0,b.cooldown-STEP)
+    for(const [key,p] of b.contacts)if(Math.hypot(b.x-p.x,b.y-p.y)>p.r)b.contacts.delete(key)
     if(b.y<3.8){b.slingRally=0;b.lastSling=-1}
     if (b.mode === 'ready') return
-    if(b.mode==='revive'){
-      b.t+=STEP
-      if(b.t>=.22)this.autoLaunch(b)
-      return
-    }
     if (b.mode === 'shooter') {
       b.vy-=GRAVITY*STEP;b.y+=b.vy*STEP
-      if(b.y<=PLUNGER.y&&b.vy<0){b.y=PLUNGER.y;b.vy=0;b.mode='ready';this.rules.skill=this.rules.save=0}
+      if(b.y<=PLUNGER.y&&b.vy<0){b.y=PLUNGER.y;b.vy=0;b.mode='ready';this.rules.skill=this.rules.save=0;this.launchProtection=false}
       if(b.y>=SHOOTER_ARC_START){b.y=SHOOTER_ARC_START;b.mode='orbit';b.t=0;b.pathSpeed=b.vy}
       return
     }
@@ -202,8 +250,9 @@ export class Pinball {
       return
     }
     if(b.mode==='leftOrbit'||b.mode==='rightOrbit'){
-      const right=b.mode==='rightOrbit',t=b.t=Math.min(1,b.t+STEP/b.duration)
-      const p=right?rightOrbitAt(t):leftOrbitAt(t)
+      const right=b.mode==='rightOrbit',path=right?rightPath:leftPath
+      const previousY=b.y,p=path.at(path.distance(b.t)+STEP*path.length/b.duration),t=b.t=p.t
+      if(!right&&previousY<LEFT_SPINNER.y&&p.y>=LEFT_SPINNER.y){this.hit(b,'leftSpinner',LEFT_SPINNER.x,LEFT_SPINNER.y);this.leftSpinRate=35}
       const offset=b.rampEntry*(1-Math.min(1,t/.06))**2
       b.vx=(p.x+offset-b.x)/STEP;b.vy=(p.y-b.y)/STEP;b.x=p.x+offset;b.y=p.y
       if(t===1){b.mode='play';b.vx=0;b.vy=right?-5.8:-8.0;this.rules.hit(right?'rightOrbit':'orbit',p.x,p.y)}
@@ -211,19 +260,33 @@ export class Pinball {
     }
     if(b.mode==='scoop'){
       b.t+=STEP
-      if(b.t<.45){b.z=-Math.min(.35,b.t);return}
-      // The scoop's ejector returns the captured ball to the open playfield.
-      b.z=0;b.mode='play';b.vx=2.8;b.vy=-5.8;b.cooldown=.8
+      if(b.t<.30){b.z=-Math.min(.35,b.t*2);return}
+      if(b.t<.45){b.z=-.35*(.45-b.t)/.15;return}
+      if(b.t<.45+STEP*1.1){
+        if(this.balls.some(other=>other!==b&&other.z<.45&&Math.hypot(other.x-SCOOP.x,other.y-SCOOP.y)<2*RADIUS+.12)){b.t=.45-STEP;return}
+        b.z=0;b.vx=2.8;b.vy=-5.8
+      }
+      // Retain ownership while the same ball is in the mouth/ejector envelope.
+      b.vy-=GRAVITY*STEP;b.x+=b.vx*STEP;b.y+=b.vy*STEP
+      if(Math.hypot(b.x-SCOOP.x,b.y-SCOOP.y)>SCOOP.r+RADIUS+.10){b.mode='play';b.scoopUntil=this.time+.8}
       return
     }
     if(b.mode==='ramp'){
-      const p=rampAt(b.t=Math.min(1,b.t+STEP/b.duration))
+      const d=rampPath.distance(b.t),a=rampPath.at(Math.max(0,d-.015)),c=rampPath.at(d+.015)
+      const ds=Math.hypot(c.x-a.x,c.y-a.y,c.z-a.z)||1
+      b.pathSpeed-=(GRAVITY*(c.y-a.y)+9.8*(c.z-a.z))/ds*STEP
+      const distance=d+b.pathSpeed*STEP,p=rampPath.at(distance)
+      b.t=p.t
       const feed=Math.min(1,b.t/.075),x=p.x+b.rampEntry*(1-feed)**2
       b.vx=(x-b.x)/STEP;b.vy=(p.y-b.y)/STEP;b.x=x;b.y=p.y;b.z=p.z
-      if(b.t===1){
+      if(distance<=0&&b.pathSpeed<0){
+        const tangent=rampPath.at(.02)
+        const scale=b.pathSpeed/Math.hypot(tangent.x-p.x,tangent.y-p.y)
+        b.mode='play';b.z=0;b.vx=(tangent.x-p.x)*scale;b.vy=(tangent.y-p.y)*scale;b.rampUntil=this.time+.5
+      }else if(distance>=rampPath.length){
         const exit=5.5+Math.min(1,Math.max(0,(b.pathSpeed-6)/18))
-        b.mode='play';b.z=0;b.x=RAMP_END.x;b.y=RAMP_END.y;b.vx=exit*.85;b.vy=-exit*Math.sqrt(1-.85**2);b.cooldown=.5
-        this.rules.hit('ramp',RAMP_MOUTH.x,RAMP_MOUTH.y)
+        b.mode='play';b.z=0;b.x=RAMP_END.x;b.y=RAMP_END.y;b.vx=exit*.85;b.vy=-exit*Math.sqrt(1-.85**2);b.rampUntil=this.time+.5
+        this.hit(b,'ramp',RAMP_MOUTH.x,RAMP_MOUTH.y)
       }
       return
     }
@@ -247,6 +310,11 @@ export class Pinball {
     this.integrate(b)
     this.sensors(b,beforeX,beforeY)
     if (b.mode !== 'play') return
+    if(b.vy<0&&b.y<=PLUNGER.y&&b.x>OUTLANE_RIGHT_WALL.a.x+OUTLANE_RIGHT_WALL.r+RADIUS&&b.x<5.70-RADIUS){
+      const service=this.director.returnToLane(b,this.time)
+      if(this.guarantee?.active&&this.guarantee.ballId===b.id)this.guarantee.queued(service.id,this.time)
+      return
+    }
 
     let onHeldBat = false
     this.bats.forEach((bat,i)=>{
@@ -260,12 +328,15 @@ export class Pinball {
         if (b.cradle > .03) {
           b.x = lerp(b.x,a.x+.18*dir,.11); b.y = lerp(b.y,a.y+.565,.11)
           b.vx = 0; b.vy = 0
+          if(this.guarantee?.ballId===b.id&&this.guarantee.serveId===b.serveId)this.guarantee.handoff(this.time,'main_flipper_cradle')
         }
       }
     })
     if (!onHeldBat) b.cradle = 0
     // Recover a stationary wedge, not a deliberately trapped ball.
-    b.idle = !onHeldBat && Math.hypot(b.vx,b.vy) < .85 ? b.idle+STEP : 0
+    const still=!onHeldBat&&Math.hypot(b.vx,b.vy)<.85&&Math.hypot(b.x-b.idleX,b.y-b.idleY)<.08
+    if(still)b.idle+=STEP
+    else {b.idle=0;b.idleX=b.x;b.idleY=b.y}
     if (b.idle > 1.45) { this.idleKicks++; b.vx = b.x < 0 ? 3.4 : -3.4; b.vy = 5.8; b.idle = 0 }
     if (b.y > apron.y || Math.abs(b.x) > apron.x) {
       this.boundaryRecoveries++
@@ -282,12 +353,26 @@ export class Pinball {
       const add = (hit: Hit | undefined,type: Contact['type'],i: number) => {
         if (hit && (!best || hit.t < best.t || (hit.t === best.t && hit.depth > best.depth))) best = { ...hit,type,i }
       }
-      RAILS.forEach(({a,b:tip,r},i)=>add(sweepCapsule(b.x,b.y,dx,dy,a,tip,RADIUS+r),'rail',i))
+      RAILS.forEach((rail,i)=>{
+        if(rail===SHOOTER_GATE){
+          const gate=this.director.gateCollider(b.z+RADIUS+.026)
+          if(gate)add(sweepCapsule(b.x,b.y,dx,dy,gate.a,gate.b,RADIUS+rail.r),'rail',i)
+        }else add(sweepCapsule(b.x,b.y,dx,dy,rail.a,rail.b,RADIUS+rail.r),'rail',i)
+      })
       if(dy<0)add(sweepCapsule(b.x,b.y,dx,dy,ORBIT_GATE.a,ORBIT_GATE.b,RADIUS+ORBIT_GATE.r),'rail',-1)
-      if(this.rules.postActive)add(sweepCircle(b.x,b.y,dx,dy,GRAVITY_POST.x,GRAVITY_POST.y,RADIUS+GRAVITY_POST.r),'post',0)
+      if(this.postActive)add(sweepCircle(b.x,b.y,dx,dy,GRAVITY_POST.x,GRAVITY_POST.y,RADIUS+GRAVITY_POST.r),'post',0)
       POSTS.forEach((p,i)=>add(sweepCircle(b.x,b.y,dx,dy,p.x,p.y,RADIUS+p.r),'rubber',i))
       ARCS.forEach((arc,i)=>add(sweepArc(b.x,b.y,dx,dy,arc,RADIUS+.075),'arc',i))
+      SATELLITES.forEach((p,i)=>{
+        const f=satelliteFacet(p),hit=sweepCircle(b.x,b.y,dx,dy,p.x,p.y,RADIUS+p.r)
+        if(hit){
+          const x=b.x+dx*hit.t-hit.nx*RADIUS-p.x,y=b.y+dy*hit.t-hit.ny*RADIUS-p.y
+          if(x*f.nx+y*f.ny<=f.offset+.001)add(hit,'satellite',i)
+        }
+        add(sweepCapsule(b.x,b.y,dx,dy,f.a,f.b,RADIUS),'satellite',i)
+      })
       BUMPERS.forEach((p,i)=>add(sweepCircle(b.x,b.y,dx,dy,p.x,p.y,RADIUS+p.r),'bumper',i))
+      if(this.director.owner('scoop')!==undefined)add(sweepCircle(b.x,b.y,dx,dy,SCOOP.x,SCOOP.y,SCOOP.r+RADIUS),'rail',-2)
       add(sweepCircle(b.x,b.y,dx,dy,CORE.x,CORE.y,RADIUS+CORE.r),'core',0)
       TARGETS.forEach((p,i)=>{
         const {a,b:tip}=targetFace(p)
@@ -328,10 +413,16 @@ export class Pinball {
     if(h.type==='rail')bounce=RAILS[h.i]?.restitution??bounce
     const speed = (b.vx-surfaceX)*h.nx+(b.vy-surfaceY)*h.ny
     if (speed >= -.005) return
+    if(h.type==='rail'&&RAILS[h.i]?.kind!=='sling'&&speed<-1.5&&this.contact(b,'rail:'+h.i,b.x,b.y,.24))
+      this.rules.emit('rail',undefined,b.x,b.y,h.i,Math.min(1,-speed/15))
     if (h.type === 'bumper') {
       if (!this.rules.tilted&&speed<-1.1) boost = 8.2+.25*(this.rules.bumperTier-1)+.12*Math.min(3,this.rules.bumpChain)
       bounce = .30
-      if (speed < -1.1 && b.cooldown < .12) { this.rules.hit('bumper',b.x,b.y,h.i); b.cooldown = .16 }
+      if(speed<-1.1&&this.contact(b,'bumper:'+h.i,BUMPERS[h.i].x,BUMPERS[h.i].y,BUMPERS[h.i].r+RADIUS+.04))this.hit(b,'bumper',b.x,b.y,h.i)
+    } else if(h.type==='satellite'){
+      const p=SATELLITES[h.i];bounce=.30
+      if(!this.rules.tilted&&speed<-1.1)boost=7.5
+      if(speed<-1.1&&this.contact(b,'satellite:'+h.i,p.x,p.y,p.r+RADIUS+.04))this.hit(b,'satellite',b.x,b.y,h.i)
     } else if (h.type === 'post') {
       bounce=.55;boost=5.8
       if(speed<-2)this.rules.hit('post',b.x,b.y)
@@ -340,12 +431,12 @@ export class Pinball {
       if(speed<-1.5){this.rules.hit('rubber',b.x,b.y,h.i)}
     } else if(h.type==='core'){
       bounce=.44;boost=6.5
-      if(speed<-1.25)this.rules.hit('core',b.x,b.y)
+      if(speed<-1.25)this.hit(b,'core',b.x,b.y)
     } else if (h.type === 'target') {
       bounce = .44
-      if (speed < -1.25) this.rules.hit('target',b.x,b.y,h.i)
+      if (speed < -1.25) this.hit(b,'target',b.x,b.y,h.i)
     } else if (h.type === 'rail' && RAILS[h.i]?.kind === 'sling' && speed < -1.1 && !this.rules.tilted) {
-      this.rules.hit('sling',b.x,b.y,RAILS[h.i].index)
+      this.hit(b,'sling',b.x,b.y,RAILS[h.i].index)
       const side=RAILS[h.i].index!
       b.slingRally=side!==b.lastSling?b.slingRally+1:1;b.lastSling=side
       boost = 5.4/(1+.28*Math.max(0,b.slingRally-1))
@@ -356,10 +447,9 @@ export class Pinball {
     b.vx += h.nx*impulse; b.vy += h.ny*impulse
     if(h.type==='bumper'&&speed<-1.1){
       const tangent=-b.vx*h.ny+b.vy*h.nx,normal=b.vx*h.nx+b.vy*h.ny
-      const drift=boost>0?.65*Math.sin(this.time*3.7+h.i*2.1):0
-      b.vx=normal*h.nx-(tangent*.76+drift)*h.ny;b.vy=normal*h.ny+(tangent*.76+drift)*h.nx
+      b.vx=normal*h.nx-tangent*.76*h.ny;b.vy=normal*h.ny+tangent*.76*h.nx
     }
-    if(h.type==='core'||h.type==='target'){
+    if(h.type==='core'||h.type==='target'&&TARGETS[h.i].kind!=='island'){
       // Deflect a downward hit away from the center drain, without steering other shots.
       const toDrain=Math.atan2(LOWER_CENTER-b.x,b.y-1.5),angle=Math.atan2(b.vx,-b.vy)
       if(b.vy<0&&Math.abs(angle-toDrain)<.22){
@@ -373,6 +463,9 @@ export class Pinball {
       if(b.slingRally<3)b.vy=Math.max(1.5,b.vy)
       else {b.vx*=.34;b.vy=Math.min(-1.2,b.vy*.15)}
     }
+    if(h.type==='bat'&&h.i<2&&this.bats[h.i].held&&incomingY<0&&b.vy>0&&this.guarantee?.ballId===b.id&&this.guarantee.serveId===b.serveId){
+      this.guarantee.hit(this.time,'main_flipper');this.guarantee.handoff(this.time,'main_flipper')
+    }
     if(h.type==='bat'&&h.i<2&&b.y<2.25&&incomingY<-2&&b.vy>3)this.rules.closeSave(b.x,b.y)
     if(h.type==='bat'){
       // Rubber compression rounds off the strongest tip shots while keeping
@@ -383,7 +476,7 @@ export class Pinball {
         b.vx*=softened/speed;b.vy*=softened/speed
       }
     }
-    this.cap(b,h.type==='bumper'?15:sling?12.4:h.type==='rubber'?14.5:h.type==='core'?13.5:MAX_SPEED)
+    this.cap(b,h.type==='satellite'?12:h.type==='bumper'?15:sling?12.4:h.type==='rubber'?11:h.type==='core'?13.5:MAX_SPEED)
   }
   private cap(b:Ball,limit=MAX_SPEED){
     const speed=Math.hypot(b.vx,b.vy)
@@ -393,44 +486,63 @@ export class Pinball {
     const dx=b.x-x,dy=b.y-y
     const crosses=(line:number)=>y<line&&b.y>=line
     const crossingX=(line:number)=>lerp(x,b.x,(line-y)/dy)
-    if(b.cooldown<=0&&crosses(RAMP_MOUTH.y)&&Math.abs(crossingX(RAMP_MOUTH.y)-RAMP_MOUTH.x)<RAMP_ENTRY_HALF&&b.vy>5.8&&Math.abs(b.vx)<b.vy*1.2){
+    if(this.time>=b.rampUntil&&this.director.owner('ramp')===undefined&&crosses(RAMP_MOUTH.y)&&Math.abs(crossingX(RAMP_MOUTH.y)-RAMP_MOUTH.x)<RAMP_ENTRY_HALF&&b.vy>5.8&&Math.abs(b.vx)<b.vy*1.2){
       b.mode='ramp';b.t=0;b.rampEntry=b.x-RAMP_MOUTH.x;b.pathSpeed=Math.hypot(b.vx,b.vy);b.duration=3.65;return
     }
     for(const [index,gate] of [LEFT_ORBIT,RIGHT_ORBIT].entries()){
       const center=index===0?LEFT_ORBIT.mouthX:RIGHT_ORBIT.x
-      if(b.cooldown<=0&&crosses(gate.y)&&Math.abs(crossingX(gate.y)-center)<gate.half&&b.vy>6.2&&Math.abs(b.vx)<b.vy*.75){
+      if(this.director.owner(index===0?'leftOrbit':'rightOrbit')===undefined&&crosses(gate.y)&&Math.abs(crossingX(gate.y)-center)<gate.half&&b.vy>6.2&&Math.abs(b.vx)<b.vy*.75){
         b.mode=index===0?'leftOrbit':'rightOrbit';b.t=0;b.rampEntry=b.x-center;b.duration=index===0?2.1:1.8;return
       }
     }
-    if(b.cooldown<=0&&!this.rules.tilted&&sweepCircle(x,y,dx,dy,SCOOP.x,SCOOP.y,SCOOP.r)){
-      b.mode='scoop';b.t=0;b.x=SCOOP.x;b.y=SCOOP.y;b.vx=b.vy=0;this.rules.hit('scoop',b.x,b.y);return
+    if(this.time>=b.scoopUntil&&!this.rules.tilted&&sweepCircle(x,y,dx,dy,SCOOP.x,SCOOP.y,SCOOP.r)){
+      if(this.director.claim(b,'scoop')){
+        b.t=0;b.x=SCOOP.x;b.y=SCOOP.y;b.vx=b.vy=0;this.hit(b,'scoop',b.x,b.y);return
+      }
+      // The occupied scoop's physical mouth guard deflects the arriving ball.
+      const h=sweepCircle(x,y,dx,dy,SCOOP.x,SCOOP.y,SCOOP.r+RADIUS)!
+      if(h){
+        b.x=x+dx*h.t+h.nx*(h.depth+.002);b.y=y+dy*h.t+h.ny*(h.depth+.002)
+        const vn=b.vx*h.nx+b.vy*h.ny
+        if(vn<0){b.vx-=1.55*vn*h.nx;b.vy-=1.55*vn*h.ny}
+      }
     }
-    if(b.cooldown<=0&&y<SPINNER.y&&b.y>=SPINNER.y&&Math.abs(crossingX(SPINNER.y)-SPINNER.x)<.55){
-      this.spinRate=Math.max(this.spinRate,Math.min(55,10+Math.abs(b.vy)*2));b.cooldown=.18
+    if(y<SPINNER.y&&b.y>=SPINNER.y&&Math.abs(crossingX(SPINNER.y)-SPINNER.x)<.55){
+      this.spinRate=Math.max(this.spinRate,Math.min(55,10+Math.abs(b.vy)*2))
+      this.hit(b,'spinner',SPINNER.x,SPINNER.y)
+    }
+    for(const [i,p] of STARS.entries()){
+      if(sweepCircle(x,y,dx,dy,p.x,p.y,STAR_RADIUS)&&this.contact(b,'star:'+i,p.x,p.y,STAR_RADIUS+.06))this.hit(b,'star',p.x,p.y,i)
+    }
+    if(y<LEFT_SPINNER.y&&b.y>=LEFT_SPINNER.y&&Math.abs(crossingX(LEFT_SPINNER.y)-LEFT_SPINNER.x)<LEFT_SPINNER.half){
+      this.hit(b,'leftSpinner',LEFT_SPINNER.x,LEFT_SPINNER.y);this.leftSpinRate=35
     }
     if(y>LANE_LINE&&b.y<=LANE_LINE){
-      this.rules.enter()
-      if(b.cooldown<=0){
-        const i=LANES.findIndex(l=>Math.abs(b.x-l)<.58)
-        if(i>=0){this.rules.hit('lane',b.x,LANE_LINE,i);b.cooldown=.55}
-      }
+      if(this.launchProtection){this.launchProtection=false;this.rules.save=LAUNCH_SAVE;this.rules.postRequested=Math.max(this.rules.postRequested,LAUNCH_SAVE)}
+      if(this.guarantee?.ballId===b.id&&this.guarantee.serveId===b.serveId&&this.guarantee.state==='IN_TRANSPORT')this.guarantee.enter(this.time)
+      const i=LANES.findIndex(l=>Math.abs(b.x-l)<.58)
+      if(i>=0)this.rules.hit('lane',b.x,LANE_LINE,i)
     }
     if(y>OUTLANE_LINE&&b.y<=OUTLANE_LINE&&b.vy<-1.2&&!this.rules.tilted){
       for(const [index,{side,guides}] of LOWER.entries()){
-        if(!this.rules.kickbacks[index]||(b.x-guides[0].a.x)*side<RADIUS+.04)continue
-        b.vx=-side*1.85;b.vy=16;this.rules.hit('kickback',b.x,b.y,index);break
+        const divider=guides.find(g=>OUTLANE_LINE>=Math.min(g.a.y,g.b.y)&&OUTLANE_LINE<=Math.max(g.a.y,g.b.y))!
+        const edgeX=lerp(divider.a.x,divider.b.x,(OUTLANE_LINE-divider.a.y)/(divider.b.y-divider.a.y))
+        if(!this.shieldActive(index)||(b.x-edgeX)*side<RADIUS+.04)continue
+        b.vx=-side*1.85;b.vy=16
+        if(this.guarantee?.active)this.guarantee.shields[index]=false
+        this.rules.kickbacks[index]=false;this.rules.closeSave(b.x,b.y);break
       }
     }
   }
-  private pairs(previous: {x:number;y:number;free:boolean}[]) {
+  private pairs(previous: Map<number,{x:number;y:number;z:number}>) {
     for (let i=0;i<this.balls.length;i++) for (let j=i+1;j<this.balls.length;j++) {
-      const a = this.balls[i], b = this.balls[j], pa = previous[i], pb = previous[j]
-      if (a.mode !== 'play' || b.mode !== 'play' || !pa.free || !pb.free) continue
+      const a = this.balls[i], b = this.balls[j], pa = previous.get(a.id)!, pb = previous.get(b.id)!
+      if(!pa||!pb||Math.abs(a.z-b.z)>=RADIUS*2)continue
       const dx = a.x-b.x, dy = a.y-b.y
       const hit = sweepCircle(pa.x-pb.x,pa.y-pb.y,dx-(pa.x-pb.x),dy-(pa.y-pb.y),0,0,RADIUS*2)
       const length = Math.hypot(dx,dy)
       if (!hit && length >= RADIUS*2) continue
-      const nx = hit?.nx ?? (dx/(length||1)), ny = hit?.ny ?? (dy/(length||1))
+      const nx = hit?.nx ?? (length?dx/length:1), ny = hit?.ny ?? (length?dy/length:0)
       const speed = (a.vx-b.vx)*nx+(a.vy-b.vy)*ny
       if (hit && hit.t > 0) {
         a.x = lerp(pa.x,a.x,hit.t); a.y = lerp(pa.y,a.y,hit.t)
@@ -438,6 +550,9 @@ export class Pinball {
       }
       const correction = Math.max(0,(RADIUS*2-((a.x-b.x)*nx+(a.y-b.y)*ny))*.5)+.001
       a.x += nx*correction; a.y += ny*correction; b.x -= nx*correction; b.y -= ny*correction
+      if(speed<0){
+        for(const ball of [a,b])if(['orbit','leftOrbit','rightOrbit'].includes(ball.mode))ball.mode='play'
+      }
       if (speed < 0) {
         const impulse = -speed*.94
         a.vx += nx*impulse; a.vy += ny*impulse; b.vx -= nx*impulse; b.vy -= ny*impulse
@@ -447,22 +562,25 @@ export class Pinball {
   private manageDrains(){
     const r=this.rules,wasMulti=r.multiball
     const drained=this.balls.filter(b=>b.y<DRAIN_LINE)
-    if(!drained.length){
-      if(wasMulti&&!r.countdown&&!r.multiRequest&&this.balls.length===1&&!this.spare)r.endMultiball()
-      return
-    }
-    this.balls=this.balls.filter(b=>b.y>=DRAIN_LINE)
-    if((r.save>0||r.countdown>0)&&!r.tilted){
-      r.emit('save','保球生效')
-      if(wasMulti){this.spare=Math.min(3-this.balls.length,this.spare+drained.length);this.spareDelay=.34}
-      else {const b=this.ball(PLUNGER.x,PLUNGER.y,0,0,'revive');this.balls.push(b);r.entryPending=true}
-      return
-    }
-    if(wasMulti&&this.balls.length<=1&&!this.spare&&!r.multiRequest)r.endMultiball()
-    if(!this.balls.length&&!this.spare&&!r.multiRequest){
+    for(const b of drained){
+      const g=this.guarantee?.ballId===b.id?this.guarantee:undefined
+      const action=g?.drain(this.time)
+      if(action==='fault')continue
+      this.director.retire(b)
+      if(!r.tilted&&(action==='retry'||action==='save'||r.save>0||r.countdown>0)){
+        const service=this.director.request(b,action==='retry'?'revive':'save',r.countdown>0?Infinity:this.time)
+        if(g?.active)g.queued(service.id,this.time)
+        r.emit('save','保球生效');continue
+      }
+      g?.finish(this.time)
       if(!wasMulti&&r.revive()){
-        this.balls.push(this.ball(PLUNGER.x,PLUNGER.y,0,0,'revive'));this.reviveFlash=.22
-      }else {r.settle();if(!r.over)this.serve()}
+        const service=this.director.request(b,'revive',this.time)
+        this.guarantee=new ReturnGuarantee(++this.returnSerial,this.director.epoch,b.id,service.id,this.time)
+        this.guarantee.queued(service.id,this.time);this.returns.push(this.guarantee)
+        this.returnPostRequested=true;this.reviveFlash=.22
+      }
     }
+    if(wasMulti&&!r.countdown&&this.ballBudget===1)r.endMultiball()
+    if(!this.ballBudget){r.settle();if(!r.over)this.serve()}
   }
 }

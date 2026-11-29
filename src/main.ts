@@ -25,7 +25,9 @@ const app=el('app')
 app.innerHTML=`
 <main class="cabinet">
   <section id="theater" aria-label="三维弹球台">
+    <div class="theater-strip"><span id="major-event" role="status"></span></div>
     <div id="table-view"></div>
+    <div class="theater-strip"><span id="first-hint">Z / ← 左挡板　/ / → 右挡板　Space 蓄力发射</span></div>
     <div id="table-message" hidden role="status"></div>
     <div class="touch-zones" aria-hidden="true"><div id="touch-left"></div><div id="touch-right"></div></div>
   </section>
@@ -37,9 +39,9 @@ app.innerHTML=`
     </section>
     <section class="assignment" aria-label="任务与状态">
       <h2 id="mission-name">曲速突围</h2>
-      <p id="mission-hint">打左环道 · 钟摆突围 0/4</p>
+      <p id="mission-hint">打左环 · 钟摆突围 0/4</p>
       <dl class="status">
-        <div><dt>护盾底牌</dt><dd id="shield">复活就绪 · 左盾</dd></div>
+        <div><dt>护盾底牌</dt><dd id="shield"><span class="defense-pill" id="revive-led"></span><span class="defense-pill" id="shields-led"></span><span class="defense-pill" id="post-led"></span></dd></div>
         <div><dt>星核状态</dt><dd id="core-status">装甲 3/3</dd></div>
         <div><dt>战役进度</dt><dd id="campaign-status">○○○○</dd></div>
       </dl>
@@ -82,7 +84,9 @@ function get<T>(key:string,fallback:T):T {
 function put(key:string,data:unknown) {try{localStorage.setItem(`cadet:${key}`,JSON.stringify(data))}catch{/* storage may be disabled */}}
 const settings={camera:0,quality:1,bloom:false,track:0,bgm:47,sfx:72,mute:false,...get('settings',{})}
 let best=get('best',0), records=get<number[]>('records',[])
-let game=new Pinball(best), saved=false, signal='', signalUntil=0, priority=0
+let game=new Pinball(best), saved=false, signal='', signalUntil=0, priority=0, majorUntil=0
+function dismissHint(){document.getElementById('first-hint')?.remove()}
+window.addEventListener('keydown',dismissHint,{once:true});app.addEventListener('pointerdown',dismissHint,{once:true})
 const audio=new ArcadeAudio()
 const quality=el<HTMLSelectElement>('quality'), track=el<HTMLSelectElement>('track')
 const bloom=el<HTMLInputElement>('bloom'), bgm=el<HTMLInputElement>('bgm'), sfx=el<HTMLInputElement>('sfx')
@@ -125,13 +129,13 @@ function archive(){
 function renderRecords(){el('leaderboard').innerHTML=records.length?records.map(n=>`<li>${format(n)}</li>`).join(''):'<li class="empty">完成一局后记录成绩</li>'}
 renderRecords()
 function restart(){
-  archive();releaseControls();audio.reset();game=new Pinball(best);view.clearBalls()
-  saved=false;unlock();game.start();signalUntil=0;syncAudio()
+  archive();releaseControls();audio.reset();game.reset(best);view.clearBalls()
+  saved=false;unlock();game.start();signalUntil=majorUntil=0;syncAudio()
 }
 function cycleCamera(){settings.camera=(settings.camera+1)%CAMERA_LABELS.length;prefs()}
 function toggleMute(){settings.mute=!settings.mute;prefs()}
 function pause(){
-  if(!game.started||game.rules.over)return
+  if(!game.started||game.rules.over||game.fault)return
   game.paused=!game.paused
   if(game.paused)releaseControls()
   syncAudio()
@@ -231,21 +235,27 @@ function display(now:number){
   set('mission-name',r.missionInfo.title);set('mission-hint',r.objective)
   set('ball-counter',r.ball+' / 3'+(r.onExtraBall?'\n额外球':''));set('factor','×'+r.scoringFactor);set('rank',RANKS[r.rank])
   el('ball-counter').classList.toggle('extra-ball',r.onExtraBall)
-  const defense=r.reviveCharges?'复活就绪':r.revivesUsed>=2?'复活耗尽':`充能 ${r.reviveEnergy}%`
-  const shields=['左','右'].filter((_,i)=>r.kickbacks[i]).join('')
-  set('shield',r.tilted?'已停用':`${defense}${shields?' · 盾'+shields:''}${r.postActive?' · 柱'+Math.ceil(r.post)+'s':''}`)
-  el('shield').classList.toggle('on',!r.tilted&&(r.reviveCharges>0||r.postActive))
-  set('core-status',r.countdown>0?'三球倒数 '+r.countdown.toFixed(1)+'s':r.multiball?'超新星三球':r.armorLeft?`装甲 ${r.armorLeft}/3`:`核心暴露 · ${r.coreHits}/2`)
-  set('campaign-status',[0,1,2,3].map(i=>r.medals&(1<<i)?'●':'○').join('')+(r.combo?' · COMBO ×'+r.combo:''))
+  const guarantee=game.guarantee,waiting=!!guarantee?.waiting
+  const protection=guarantee?.active&&guarantee.handoffTime!==null?Math.max(0,guarantee.endSave-game.time):0
+  set('revive-led',r.tilted?'● 复活停用':waiting?'● 等待接球':protection>0?`● 保球 ${Math.ceil(protection)}s`:r.reviveCharges?`● 复活×${r.reviveCharges}`:r.revivesUsed>=2?'○ 复活耗尽':`○ 充能 ${r.reviveEnergy}%`)
+  set('shields-led',`左盾${game.shieldActive(0)?'●':'○'} 右盾${game.shieldActive(1)?'●':'○'}`)
+  const postSeconds=Math.max(r.post,game.returnPostRemaining)
+  set('post-led',game.postActive?(waiting?'● 防漏柱保护':`● 防漏柱 ${Math.ceil(postSeconds)}s`):(r.postRequested||game.returnPostRemaining>0)?'○ 防漏柱待升':'○ 防漏柱')
+  for(const [id,on] of [['revive-led',!r.tilted&&(waiting||protection>0||r.reviveCharges>0)],['shields-led',game.shieldActive(0)||game.shieldActive(1)],['post-led',game.postActive]] as const)el(id).classList.toggle('lit',on)
+  const deploying=game.pendingSpawns>0||game.balls.some(b=>['ready','shooter','orbit'].includes(b.mode))
+  const deployed=game.balls.filter(b=>!['ready','shooter','orbit'].includes(b.mode)).length
+  set('core-status',r.countdown>0?'三球倒数 '+r.countdown.toFixed(1)+'s':r.multiball?(deploying?`增援发射中 ${deployed}/3`:'超新星三球'):r.armorLeft?`装甲 ${r.armorLeft}/3`:`核心暴露 · ${r.coreHits}/2`)
+  set('campaign-status',[0,1,2,3].map(i=>r.medals&(1<<i)?'●':'○').join(''))
   const idle=!game.started?'按 Space 或任一挡板开始':game.paused?'按 P 继续':r.over?'按 Space 重开':ready?`技巧球：${['高力度 → 01','中力度 → 02','低力度 → 03'][r.skillLane]} · 拉满高能发射`:''
   set('signal-text',now<signalUntil&&!game.paused&&!r.over?signal:idle)
+  el('major-event').classList.toggle('visible',now<majorUntil&&!game.paused&&!r.over)
   const message=el('table-message')
   message.hidden=!game.paused&&!r.over
-  if(!message.hidden)set('table-message',r.over?`游戏结束 · Space 重开\n最高连击 ×${r.maxCombo} · 完成战役 ${r.campaignWins} 幕\n${r.score>r.startingBest?'★ 新纪录！':'距最高纪录 '+format(r.startingBest-r.score)+' 分'}`:'已暂停 · P 继续')
+  if(!message.hidden)set('table-message',r.over?`游戏结束 · Space 重开${r.score>r.startingBest?' · 新纪录！':''}\n最高连击 ×${r.maxCombo} · 战役 ${r.campaignWins} 幕\n三球 ${r.totalMultiballs} 次 · 复活翻盘 ${r.totalRevives} 次`:game.fault?`设备暂停 · R 重开\n${game.fault}`:'已暂停 · P 继续')
   label(startButton,game.started?'重开':'开始',game.started?icons.restart:icons.start)
-  launchButton.disabled=(!ready&&!r.over)||game.paused
+  launchButton.disabled=(!(ready&&game.director.current?.reason==='normal')&&!r.over)||game.paused
   launchButton.setAttribute('aria-pressed',String(game.charging))
-  pauseButton.disabled=!game.started||r.over
+  pauseButton.disabled=!game.started||r.over||!!game.fault
   label(pauseButton,game.paused?'继续':'暂停',game.paused?icons.start:icons.pause)
   pauseButton.setAttribute('aria-pressed',String(game.paused))
 }
@@ -258,6 +268,9 @@ function loop(now:number){
   syncAudio()
   for(const e of game.rules.events.splice(0)){
     view.event(e);if(!game.paused&&!document.hidden)audio.play(e)
+    if(['multiball','revive','skill','jackpot','mission'].includes(e.cue)){
+      set('major-event',e.cue==='revive'?'应急复活 · 双盾全开':e.headline??'超新星三球');majorUntil=now+1500
+    }
     if(e.headline){
       const level=['tilt','multiball','countdown','revive','extra'].includes(e.cue)?3:['skill','mission','jackpot','drain'].includes(e.cue)?2:1
       if(now>=signalUntil||level>=priority){signal=e.headline;signalUntil=now+(level>=2?3100:2100);priority=level}
@@ -273,22 +286,26 @@ if(new URLSearchParams(location.search).has('verify')){
   const place=(x:number,y:number,vx:number,vy:number)=>{
     game.start()
     const b=game.balls[0]
-    Object.assign(b,{x,y,z:0,vx,vy,mode:'play',cooldown:0,t:0,cradle:0,idle:0})
+    if(!b)throw Error('fixture requires an active physical ball')
+    Object.assign(b,{x,y,z:0,vx,vy,mode:'play',t:0,cradle:0,idle:0})
   }
   Object.assign(window,{__pinballDebug:{
-    snapshot:()=>({animationFrames,renderFrames,
-      game:{pending:game.pendingSpawns,countdown:game.rules.countdown,armor:game.rules.armorLeft,coreHits:game.rules.coreHits,
-        reviveCharges:game.rules.reviveCharges,revives:game.rules.totalRevives,save:game.rules.save,entryPending:game.rules.entryPending,
+    snapshot:()=>({animationFrames,renderFrames,renderInfo:view.renderingStats,
+      game:{inventory:game.director.inventory.map(b=>({id:b.id,mode:b.mode,serveId:b.serveId})),epoch:game.director.epoch,lane:game.director.lane,fault:game.fault,
+        guarantee:game.guarantee?{state:game.guarantee.state,waiting:game.guarantee.waiting,firstEntry:game.guarantee.firstEntry,handoff:game.guarantee.handoffTime,deadline:game.guarantee.deadline}:null,
+        shields:[game.shieldActive(0),game.shieldActive(1)],pending:game.pendingSpawns,countdown:game.rules.countdown,armor:game.rules.armorLeft,coreHits:game.rules.coreHits,
+        reviveCharges:game.rules.reviveCharges,revives:game.rules.totalRevives,save:game.rules.save,entryPending:game.launchProtection,
         extras:game.rules.extraBalls,onExtraBall:game.rules.onExtraBall,started:game.started,over:game.rules.over,skillLane:game.rules.skillLane,paused:game.paused,launches:game.launches,charge:game.charge,
-        flips:[...game.flips],charging:game.charging,angles:game.bats.map(b=>b.angle),ball:game.rules.ball,post:game.rules.postActive,
-        balls:game.balls.map(({x,y,z,mode,vx,vy})=>({x,y,z,mode,vx,vy})),score:game.rules.score,stage:game.rules.stage,progress:game.rules.progress,
+        flips:[...game.flips],charging:game.charging,angles:game.bats.map(b=>b.angle),ball:game.rules.ball,post:game.postActive,
+        balls:game.balls.map(({id,x,y,z,mode,vx,vy})=>({id,x,y,z,mode,vx,vy})),score:game.rules.score,stage:game.rules.stage,progress:game.rules.progress,
         lamps:game.rules.guidance,multiball:game.rules.multiball,jackpot:game.rules.jackpot},
       camera:settings.camera,quality:settings.quality,bloom:settings.bloom,pixelRatio:view.pixelRatio,shadowSize:view.shadowSize,cameraMoving:view.cameraMoving,perspective:view.camera.isPerspectiveCamera,audio:audio.status(),
       webgl:view.renderer.getContext() instanceof WebGL2RenderingContext&&!view.renderer.getContext().isContextLost(),
     }),
+    inspect:(target:'ramp'|'scoop'|'midfield'|null)=>{view.inspection=target},
     holdFrame:(hold:boolean)=>{captureHold=hold},
     endGame:()=>{while(!game.rules.over)game.rules.settle()},
-    centerDrain:(revive=false)=>{game.rules.save=0;game.rules.post=game.rules.postRequested=0;game.rules.reviveCharges=revive?1:0;place(LOWER_CENTER,DRAIN_LINE+.1,0,-6)},
+    centerDrain:(revive=false)=>{game.guarantee?.finish(game.time);game.returnPostActive=false;game.launchProtection=false;game.rules.save=0;game.rules.post=game.rules.postRequested=0;game.rules.reviveCharges=revive?1:0;place(LOWER_CENTER,DRAIN_LINE+.1,0,-6)},
     upperSetup:()=>{
       const {a,b,dir}=batPose(2,UPPER_BAT.rest), t=.74
       place(a.x+(b.x-a.x)*t-dir*Math.sin(UPPER_BAT.rest)*.39,a.y+(b.y-a.y)*t+Math.cos(UPPER_BAT.rest)*.39,0,-9)
@@ -296,6 +313,7 @@ if(new URLSearchParams(location.search).has('verify')){
     armorShot:(index:number)=>{const p=TARGETS[index];place(p.x,p.y-.43,0,8)},
     coreShot:()=>place(CORE.x,CORE.y-CORE.r-.25,0,8),
     rampShot:()=>place(RAMP_MOUTH.x,RAMP_MOUTH.y-.05,0,15),
+    midfieldShot:()=>place(2.15,7.04,0,10),
     scoopShot:()=>place(SCOOP.x,SCOOP.y-.45,0,6),
     extraBall:()=>{game.rules.extraBalls++},
     advance:(seconds:number)=>{for(let i=0;i<seconds*600;i++)game.step()},

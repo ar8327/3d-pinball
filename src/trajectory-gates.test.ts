@@ -1,7 +1,7 @@
 import {beforeAll,describe,expect,it} from 'vitest'
 import {auditFailures,runAudit} from './trajectory-audit'
 
-describe('v5 完整球路与节奏门禁',()=>{
+describe('v6 完整球路与节奏门禁',()=>{
   let result:ReturnType<typeof runAudit>
   beforeAll(()=>{result=runAudit()},900000)
   it('100 档纯几何、50 局主动、100 局放手、50 局完整三球全部达标',()=>{

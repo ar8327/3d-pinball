@@ -19,6 +19,22 @@ export const BUMPERS = [
   { x:2.10, y:15.10, r:.60, color:'#43c4d1' },
   { x:1.20, y:16.65, r:.60, color:'#e9ae42' },
 ]
+export const SATELLITES = [
+  {x:2.15,y:7.65,r:.31,h:.50,color:'#e9ae42'},
+  {x:3.10,y:8.30,r:.33,h:.50,color:'#43c4d1'},
+] as const
+// A small, visible sloped crown breaks the exact vertical rebound symmetry.
+// The circular footprint and maximum radius stay unchanged; the upper 18% is a flat facet.
+export function satelliteFacet(p:{x:number;y:number;r:number}){
+  const angle=Math.PI/2-.14,nx=Math.cos(angle),ny=Math.sin(angle),offset=p.r*.82,half=Math.sqrt(p.r*p.r-offset*offset)
+  return {nx,ny,offset,angle,arc:Math.acos(.82),
+    a:{x:p.x+nx*offset-ny*half,y:p.y+ny*offset+nx*half},
+    b:{x:p.x+nx*offset+ny*half,y:p.y+ny*offset-nx*half}}
+}
+export const STARS = [{x:-2.55,y:8.65},{x:-1.60,y:9.65},{x:-.61,y:8.35},{x:.45,y:9.45},{x:1.10,y:7.75}] as const
+export const STAR_RADIUS=.34
+export const LEFT_SPINNER={x:-5.11,y:10.25,half:.30}
+export const ISLAND=[[-3.98,7.75],[-4.58,8.68],[-4.58,9.76],[-4.15,10.15],[-3.55,9.65],[-3.55,8.30]] as const
 export const LANES = [-.20,1.20,2.60]
 export const CORE = {x:-.55,y:13.00,r:.58}
 export const SCOOP = {x:-4.05,y:11.75,r:.42}
@@ -29,6 +45,7 @@ export const TARGETS = [
   {x:-.55,y:11.88,angle:0,half:.39,kind:'armor',slot:1,color:0xd6ab58},
   {x:.25,y:12.10,angle:.55,half:.43,kind:'armor',slot:2,color:0xd6ab58},
   ...[7.85,8.55,9.25].map((y,slot)=>({x:4.04,y,angle:Math.PI/2,half:.35,kind:'shield',slot,color:0x43d5df})),
+  ...[8.65,9.30].map((y,slot)=>({x:-3.55,y,angle:Math.PI/2,half:.30,kind:'island',slot,color:0x43d5df})),
 ] as const
 export const TARGET_FACE = {r:.066}
 export function targetFace(p:typeof TARGETS[number]) {
@@ -63,11 +80,6 @@ export function leftOrbitAt(t:number) {
     y:u**3*17.54+3*u*u*s*20.08+3*u*s*s*19.41+s**3*18.99,
   }
 }
-// Extra balls emerge from visible launch outlets, never an arbitrary mid-air point.
-export const EXTRA_BALL_FEEDS = [
-  {x:-2.15,y:13.80,vx:-2.3,vy:-5.5},
-  {x:SCOOP.x,y:SCOOP.y,vx:1.05,vy:-5.8},
-] as const
 export const SPINNER = {x:1.68,y:12.60}
 export const RAMP_MOUTH = {x:-2.50,y:12.30}
 export const RAMP_END = {x:-4.18,y:4.05}
@@ -75,6 +87,7 @@ export const RAMP_ENTRY_HALF = .68
 export const POSTS = [
   ...[-.90,.50,1.90,3.30].map(x=>({x,y:17.90,r:.12})),
   {x:-3.56,y:6.66,r:.17},{x:2.34,y:6.66,r:.17},
+  {x:-3.55,y:8.30,r:.13},{x:-3.55,y:9.65,r:.13},
 ]
 export const RAMP_POINTS = [
   [-2.50,12.30,0],[-2.85,13.30,.48],[-3.55,15.10,1.03],[-4.40,17.00,1.40],
@@ -140,10 +153,18 @@ export const OUTLANE_RIGHT_WALL = rail(4.48,.78,4.48,14.40,.09)
 export const ROLLOVER_DIVIDERS = [-.90,.50,1.90,3.30].map(x=>rail(x,17.90,x,18.75,.09))
 export const ORBIT_GATE = rail(-5.56,LEFT_ORBIT.gateY+.53,-4.66,LEFT_ORBIT.gateY,.065)
 export const ORBIT_GUIDES = [
-  rail(-3.98,7.75,-4.58,8.68,.082),
-  rail(-4.58,8.68,-4.58,9.76,.082),
+
   rail(-4.59,13.42,-4.59,15.26,.082),
 ]
+export const ISLAND_RAILS = [
+  ...ISLAND.flatMap((p,i)=>{
+    if(i===4)return [] // Flush target bank replaces this entire face.
+    const q=ISLAND[(i+1)%ISLAND.length];return [rail(p[0],p[1],q[0],q[1],.082)]
+  }),
+  ...[[8.30,8.35],[8.95,9.00],[9.60,9.65]].map(([a,b])=>rail(-3.55,a,-3.55,b,.066)),
+]
+export const TOP_FEED_VANE=rail(.50,17.90,1.33,17.45,.055)
+export const TOP_VANE=rail(2.95,17.40,3.25,16.60,.055)
 export const RAILS = [
   // Outline; roof corners are true circular arcs.
   LEFT_WALL, rail(-3.83, 19.73, 3.83, 19.73), rail(5.70, 17.86, 5.70, .05),
@@ -151,7 +172,7 @@ export const RAILS = [
   // Shooter lane; the shooter mode may pass its closed return gate.
   OUTLANE_RIGHT_WALL, rail(4.48, .78, 5.70, .78), rail(4.48, 14.4, 4.60, 16.72), SHOOTER_GATE,
   // Upper rollover lane dividers.
-  ...ROLLOVER_DIVIDERS, ...ORBIT_GUIDES,
+  ...ROLLOVER_DIVIDERS, ...ORBIT_GUIDES, ...ISLAND_RAILS, TOP_VANE, TOP_FEED_VANE,
   // Continuous backing closes the inaccessible sliver behind the mini-flipper
   // and the wall-mounted shield bank; its sloping top sends balls into play.
   rail(4.48,11.45,3.88,10.35,.10),

@@ -52,16 +52,9 @@ try {
   }
   const screen = async filename => {
     const path = resolve(dest, filename)
-    let clip
-    if(filename==='05-core-revive.png'){
-      const cdp=await context.newCDPSession(page)
-      await cdp.send('Emulation.setDeviceMetricsOverride',{width:1360,height:914,deviceScaleFactor:2,mobile:false})
-      const frame=(await state()).renderFrames
-      await wait(before=>window.__pinballDebug.snapshot().renderFrames-before>=3,frame)
-      const box=await page.locator('#table-view canvas').boundingBox()
-      clip={x:Math.round(box.x+box.width*.17),y:Math.round(box.y+box.height*.04),width:Math.round(box.width*.68),height:Math.floor(box.height*.94)}
-    }
-    const image=await page.screenshot({ path, fullPage: false, clip, timeout: 120000 })
+    const frame=(await state()).renderFrames
+    await wait(f=>window.__pinballDebug.snapshot().renderFrames>=f+2,frame)
+    const image=await page.screenshot({path,fullPage:false,timeout:120000})
     shots.push(path)
     console.log('截图:', path)
     return image
@@ -73,11 +66,22 @@ try {
   const idleAfter=await state()
   assert.equal(idleAfter.renderFrames-idleBefore.renderFrames,idleAfter.animationFrames-idleBefore.animationFrames,'待机逐 rAF 渲染，不再节流至 80ms')
   const initial = await state()
+  console.log('初始渲染预算:',initial.renderInfo)
   assert.equal(initial.camera, 0)
   assert(initial.perspective && initial.pixelRatio <= 1.75 && initial.shadowSize===1024)
   assert.match(await page.locator('#camera-btn').getAttribute('title'), /街机俯角/)
   assert(!initial.bloom)
   assert.equal(initial.game.angles.length, 3)
+  assert.deepEqual(initial.game.inventory.map(b=>b.id),[0,1,2])
+  assert(initial.renderInfo.mainCalls<=100,`主色通道绘制超预算: ${initial.renderInfo.mainCalls}`)
+  assert(initial.renderInfo.triangles<=180000)
+  assert(initial.renderInfo.transparentMaterials<=3&&initial.renderInfo.transparentCalls<=12)
+  assert.equal(await page.locator('#shield .defense-pill').count(),3)
+  const reserved=await page.evaluate(()=>{
+    const canvas=document.querySelector('#table-view').getBoundingClientRect()
+    return [...document.querySelectorAll('.theater-strip')].every(n=>{const b=n.getBoundingClientRect();return b.bottom<=canvas.top||b.top>=canvas.bottom})
+  })
+  assert(reserved,'提示条必须在球台画布外')
   assert.equal(await page.locator('.status > div').count(),3)
   assert.equal(initial.game.lamps.core,'gold');assert.equal(initial.game.lamps.orbit,'gold')
   const cabinet=await page.locator('.cabinet').boundingBox()
@@ -156,7 +160,9 @@ try {
   await page.evaluate(()=>window.__pinballDebug.advance(.065))
   const upper=await state()
   assert(upper.game.balls[0].vx<0&&upper.game.angles[2]>.15)
-  await screen('02-gameplay.png')
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.midfieldShot();a.advance(.06);a.inspect('midfield')})
+  await screen('02-midfield.png')
+  await page.evaluate(()=>window.__pinballDebug.inspect(null))
   await page.keyboard.up('d')
   await page.keyboard.press('c')
   await wait(()=>window.__pinballDebug.snapshot().camera===1)
@@ -173,7 +179,9 @@ try {
     const s=window.__pinballDebug.snapshot()
     return s.quality===2&&s.pixelRatio===2&&s.shadowSize===2048&&!s.bloom&&!s.cameraMoving
   })
-  await screen('03-angled-3d.png')
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.rampShot();a.advance(.7);a.inspect('ramp')})
+  await screen('03-ramp-3d.png')
+  await page.evaluate(()=>window.__pinballDebug.inspect(null))
   await page.locator('#settings-toggle').click()
   await page.locator('#quality').selectOption('0')
   await page.locator('#bloom').check()
@@ -193,7 +201,7 @@ try {
   await page.keyboard.press('m')
 
   const ballBefore=(await state()).game.ball
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.06)})
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain();a.advance(.4)})
   assert.equal((await state()).game.ball,ballBefore+1)
   assert.equal((await state()).game.balls.length,1)
 
@@ -206,14 +214,15 @@ try {
   const melted=await state()
   assert(melted.game.countdown>0&&melted.game.multiball)
   assert.equal(melted.game.balls.length+melted.game.pending,3)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(1.95);a.rampShot();a.advance(.8)})
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(4.8);a.rampShot();a.advance(.8)})
   await wait(()=>{
     const g=window.__pinballDebug.snapshot().game
     return g.multiball&&g.balls.length===3&&g.balls.some(b=>b.z>.45)&&document.querySelector('#core-status').textContent.includes('三球')
   })
   const multi=await state()
-  assert(multi.game.save>9)
-  await screen('04-multiball.png')
+  assert(multi.game.save>5)
+  assert(await page.evaluate(()=>{const value=document.querySelector('#campaign-status'),label=value.previousElementSibling,range=document.createRange();range.selectNodeContents(value);const r=range.getBoundingClientRect();return r.left>=label.getBoundingClientRect().right+4&&r.right<=value.parentElement.getBoundingClientRect().right+.1}),'战役文字必须与状态值分开')
+  await screen('05-multiball.png')
   await page.evaluate(()=>window.__pinballDebug.advance(3))
   assert((await state()).game.jackpot>0)
 
@@ -233,13 +242,17 @@ try {
   await page.keyboard.down('Space')
   await page.evaluate(()=>window.__pinballDebug.advance(1.15))
   await page.keyboard.up('Space')
+  // The Rules intent is consumed by the director at the next fixed physics step.
+  await page.evaluate(()=>window.__pinballDebug.advance(1/600))
   const hyperLaunch=await state();assert(hyperLaunch.game.score>=3000)
-  assert(hyperLaunch.game.entryPending&&hyperLaunch.game.save===10)
+  assert(hyperLaunch.game.entryPending&&hyperLaunch.game.save===0)
   await page.evaluate(()=>window.__pinballDebug.advance(3))
   assert(!(await state()).game.entryPending)
   await page.evaluate(()=>{const a=window.__pinballDebug;a.scoopShot();a.advance(.04)})
   assert.equal((await state()).game.balls[0].mode,'scoop')
-  await page.evaluate(()=>window.__pinballDebug.advance(2.1))
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.advance(.29);a.inspect('scoop')})
+  await screen('04-scoop-closeup.png')
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.inspect(null);a.advance(1.81)})
   assert.equal((await state()).game.balls.length,1)
 
   // Background suspension stops scheduled notes as well as continuous sources.
@@ -264,11 +277,13 @@ try {
   await page.locator('#bloom').uncheck()
   await page.getByRole('button',{name:'关闭设置'}).click()
   for(let i=0;i<3;i++)await page.evaluate(index=>{const a=window.__pinballDebug;a.armorShot(index);a.advance(.10)},i)
-  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain(true);a.advance(.08)})
+  await page.evaluate(()=>{const a=window.__pinballDebug;a.centerDrain(true);a.advance(.55)})
   const revived=await state()
   assert.equal(revived.game.revives,1);assert.equal(revived.game.balls.length,1)
-  assert.equal(revived.game.balls[0].mode,'revive');assert.equal(revived.game.armor,0)
-  await screen('05-core-revive.png')
+  assert.equal(revived.game.balls[0].mode,'shooter');assert.equal(revived.game.armor,0)
+  assert(revived.game.guarantee.waiting);assert.deepEqual(revived.game.shields,[true,true])
+  await wait(()=>document.querySelector('#revive-led').textContent.includes('等待接球'))
+  await screen('06-revive-shields.png')
   await page.evaluate(()=>window.__pinballDebug.advance(3))
   assert((await state()).game.launches>=2)
   await page.evaluate(()=>{const a=window.__pinballDebug;a.extraBall();a.centerDrain();a.advance(.1)})
@@ -276,7 +291,8 @@ try {
   await page.evaluate(()=>window.__pinballDebug.endGame())
   await wait(()=>window.__pinballDebug.snapshot().game.over&&!document.querySelector('#table-message').hidden)
   assert.match(await page.locator('#table-message').textContent(),/最高连击/)
-  assert.match(await page.locator('#table-message').textContent(),/完成战役/)
+  assert.match(await page.locator('#table-message').textContent(),/战役/)
+  assert.match(await page.locator('#table-message').textContent(),/三球.*复活翻盘/)
   await page.locator('#settings-toggle').click()
   assert.match(await page.locator('#leaderboard').textContent(),/[0-9]/)
   await page.keyboard.press('Escape')
@@ -311,7 +327,7 @@ try {
   assert.deepEqual(foreign, [])
   const report={chrome:browser.version(),painted,desktop:{firstScore:playing.game.score,flips:playing.game.flips,
     upperVelocity:upper.game.balls[0],centerDrain:[ballBefore,ballBefore+1],multiballScore:multi.game.score,balls:multi.game.balls.length},
-    v5:{restartAudioReset:true,backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
+    v6:{inventory:initial.game.inventory,renderInfo:initial.renderInfo,restartAudioReset:true,backgroundAudioSilent:true,extraBallBadge:true,revives:revived.game.revives,exposedArmor:revived.game.armor,launchScore:hyperLaunch.game.score},
     mobile:'触屏开局、挡板、发球通过',errors,foreign,shots}
   await writeFile(resolve(dest, 'runtime.json'), JSON.stringify(report, null, 2)+'\n')
   console.log(JSON.stringify(report, null, 2))

@@ -2,7 +2,7 @@ import type { Cue, Event } from './rules'
 import { TRACKS } from './music'
 
 const note = (m:number)=>440*2**((m-69)/12)
-const spacing: Partial<Record<Cue,number>> = {bumper:.05,spinner:.035,sling:.055,target:.048,rubber:.048,core:.10,armor:.05,combo:.05}
+const spacing: Partial<Record<Cue,number>> = {rail:.055,bumper:.05,satellite:.035,star:.025,leftSpinner:.035,island:.048,spinner:.035,sling:.055,target:.048,rubber:.048,core:.10,armor:.05,combo:.05}
 
 export class ArcadeAudio {
   private ctx?: AudioContext
@@ -200,18 +200,20 @@ export class ArcadeAudio {
       case 'release': tone(108,52,.055,.119,'sine',1100,.02);noise(.029,.07,1560);break
       case 'charge': tone(280+190*(e.level??0),190,.051,.10,'triangle',2300,.07);noise(.031,.069,2700);break
       case 'launch': tone(141,44,.21,.29,'triangle',1350);noise(.14,.114,1100);tone(280,785,.27,.105,'sine',1500,.48);break
-      case 'bumper': {
+      case 'satellite':case 'bumper': {
         const f=250+Math.min(12,e.level??1)*39
         tone(111,43,.22,.28,'sine',1100,.08);tone(f,f*1.63,.21,.20,'triangle',2000,.62);noise(.043,.088,2500);break
       }
       case 'sling': tone(197,72,.136,.20,'triangle',1500);noise(.10,.124,1430);break
-      case 'spinner': tone(note(72+[0,2,4,7,9][(e.level??0)%5]),note(72+[0,2,4,7,9][(e.level??0)%5]),.08,.10,'triangle',2300,.06);noise(.043,.148,2840);break
+      case 'leftSpinner':case 'spinner': tone(note(72+[0,2,4,7,9][(e.level??0)%5]),note(72+[0,2,4,7,9][(e.level??0)%5]),.08,.10,'triangle',2300,.06);noise(.043,.148,2840);break
+      case 'star':tone(note(72+[0,2,4,7,9][e.index??0]),note(84+[0,2,4,7,9][e.index??0]),.12,.11,'sine',2500,.18);break
       case 'armor':noise(.18,.15,2900);chord([48,55,60],.15,.02,.09);break
       case 'core':tone(80,35,.35,.3,'sine',900,.3);noise(.06,.12,1300);break
       case 'revive':chord([48,55,60,64,67,72,79],.58,.06,.14);break
       case 'closeSave':chord([67,72,79],.26,.04,.09);break
       case 'combo':chord([72+[0,2,4,7,9,12][((e.level??1)-1)%6]],.25,.01,.11);break
-      case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
+      case 'island':case 'target': tone(293,104,.15,.23,'triangle',1550,.25);noise(.119,.113,2150);break
+      case 'rail':tone(860,540,.045,.035+.035*(e.level??0),'sine',2800,.02);noise(.016,.025,3900);break
       case 'rubber': tone(212,112,.066,.115,'triangle',1220,.04);noise(.022,.056,1950);break
       case 'hyperLaunch':noise(.38,.17,3200);tone(65,760,.65,.19,'sawtooth',2200,.5);chord([60,67,72,79],.32,.04,.12);break
       case 'gravity':tone(110,440,.8,.09,'sine',1200,.6);break

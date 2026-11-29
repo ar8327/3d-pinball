@@ -6,16 +6,22 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { PALETTE, stationArtwork, SURFACE } from './art'
+import {perforatedDeck,scoopHardware,rampHardware,midfieldHardware,rampPath} from './hardware'
 import type { Pinball } from './physics'
 import type { Event, Lamp } from './rules'
 import { ARCS, BATS, BUMPERS, GRAVITY_POST, CORE, HUB, INSERTS, SCOOP, LANES, LOWER, LOWER_CENTER,
   LEFT_ORBIT, ORBIT_GATE, PLUNGER, POSTS, RADIUS, RAILS, SHOOTER_GATE, SPINNER,
-  targetFace, TARGET_FACE, TARGETS, WELL, EXTRA_BALL_FEEDS, rampAt } from './table'
+  TARGETS, WELL, TOP_VANE, TOP_FEED_VANE } from './table'
 import type { Insert } from './table'
 
 const v = (x: number,y: number,h=0) => new T.Vector3(x,h,-y)
 const fromHex = (color: number) => new T.Color(color)
-const mat = (color: T.ColorRepresentation, metalness=.27,roughness=.44) => new T.MeshStandardMaterial({color,metalness,roughness})
+const materials=new Map<string,T.MeshStandardMaterial>()
+const mat = (color:T.ColorRepresentation,metalness=.27,roughness=.44)=>{
+  const key=new T.Color(color).getHexString()+':'+metalness+':'+roughness
+  if(!materials.has(key))materials.set(key,new T.MeshStandardMaterial({color,metalness,roughness}))
+  return materials.get(key)!
+}
 const lightMat = (color: T.ColorRepresentation, intensity=.1) => new T.MeshPhysicalMaterial({ color:new T.Color(color).multiplyScalar(.38), emissive:color, emissiveIntensity:intensity, metalness:.08,roughness:.29,clearcoat:.8,clearcoatRoughness:.18 })
 const CAMERA = [
   {label:'街机俯角',pitch:53,az:0,aim:7.3},
@@ -43,6 +49,13 @@ export class TableView {
   private readonly chrome = mat(0x87949f,.91,.23)
   private readonly steel = mat(0x29323c,.73,.42)
   private readonly dark = mat(0x1b222a,.54,.43)
+  private readonly acrylic=new T.MeshStandardMaterial({color:0x70949d,metalness:.17,roughness:.28,transparent:true,opacity:.43,depthWrite:false,side:T.DoubleSide})
+  private readonly champagne=mat(0xbca77f,.82,.28)
+  private hardwareMaterials(){return {steel:this.steel,chrome:this.chrome,dark:this.dark,acrylic:this.acrylic,gold:this.champagne}}
+  private scoop!:ReturnType<typeof scoopHardware>
+  private midfield!:ReturnType<typeof midfieldHardware>
+  private rampDistances:number[]=[]
+  private satelliteHeat=[0,0]
   private readonly ballMat = mat(0xffffff,.96,.06)
   private readonly railCore = mat(0x34424e,.8,.32)
   private readonly balls = new Map<number,BallMesh>()
@@ -64,7 +77,6 @@ export class TableView {
   private readonly shieldBeams:T.Mesh[]=[]
   private readonly reviveSegments:T.MeshStandardMaterial[]=[]
   private readonly rampLamps: Flash[] = []
-  private readonly scoopRings: T.Group[] = []
   private readonly core=new T.Group()
   private readonly coreRing=new T.Group()
   private readonly coreLamp=lightMat(PALETTE.amber,.32)
@@ -96,6 +108,10 @@ export class TableView {
   private qualityIndex = 1
   private bloom = false
   private cameraChange = 0
+  inspection:'ramp'|'scoop'|'midfield'|null=null
+  private mainCalls=0
+  private lampFaces?:{geometry:T.BufferGeometry;slots:{material:T.MeshStandardMaterial;start:number;count:number}[]}
+  private readonly instancedBoxes:{mesh:T.InstancedMesh;sources:T.Mesh<T.BoxGeometry,T.MeshStandardMaterial>[];lamp:boolean}[]=[]
   private shadowPose = ''
 
   constructor(private readonly host: HTMLElement) {
@@ -138,6 +154,7 @@ export class TableView {
     }
     // The ball uses the room's white softboxes, not an emissive outline.
     this.ballMat.envMapIntensity=1.7
+    this.chrome.side=this.steel.side=T.DoubleSide
 
     const shadowCanvas=document.createElement('canvas');shadowCanvas.width=64;shadowCanvas.height=64
     const shade=shadowCanvas.getContext('2d')!, blur=shade.createRadialGradient(32,32,4,32,32,32)
@@ -149,12 +166,15 @@ export class TableView {
     this.buildMechanisms()
     this.buildRamp()
     this.buildInstruments()
-    for(const root of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.coreRing,this.reviveRing,...this.scoopRings])root.traverse(o=>o.castShadow=false)
+    for(const root of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.coreRing,this.reviveRing,this.scoop.spoon,this.midfield.spinner,...this.midfield.caps])root.traverse(o=>o.castShadow=false)
+    for(const node of [this.spinner,this.spring,this.shooterGate,this.orbitGate,this.post,this.well,this.coreRing,this.reviveRing,this.scoop.spoon,this.midfield.spinner,...this.midfield.caps,...this.bumperCaps,...this.batMeshes,...this.targets,...this.missionSegments,...this.shieldBeams])node.userData.dynamic=true
+    this.instanceBoxes()
+    this.batchLampFaces()
     this.batchStaticMeshes()
     this.sparkData.setAttribute('position',new T.BufferAttribute(this.sparkPos,3).setUsage(T.DynamicDrawUsage))
     this.sparkData.setAttribute('color',new T.BufferAttribute(this.sparkColor,3).setUsage(T.DynamicDrawUsage))
     this.sparkData.setDrawRange(0,0)
-    const sparks = new T.Points(this.sparkData,new T.PointsMaterial({size:.087,vertexColors:true,transparent:true,opacity:.9,depthWrite:false,blending:T.AdditiveBlending}))
+    const sparks = new T.Points(this.sparkData,new T.PointsMaterial({size:.087,vertexColors:true,transparent:false,opacity:1,depthWrite:false}))
     sparks.frustumCulled = false; this.stage.add(sparks)
 
     const target = new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType})
@@ -168,6 +188,7 @@ export class TableView {
     this.resizeObserver = new ResizeObserver(()=>this.resize())
     this.resizeObserver.observe(host)
     this.resize()
+    this.scene.traverse(o=>this.trackDraw(o))
   }
 
   preferences(camera: number, quality: number, bloom: boolean) {
@@ -179,6 +200,14 @@ export class TableView {
   clearBalls(){
     for(const m of this.balls.values()){this.stage.remove(m.steel,m.shadow,m.trail);m.trail.geometry.dispose();m.trail.material.dispose()}
     this.balls.clear()
+  }
+  get renderingStats(){
+    const transparent=new Set<string>();let transparentCalls=0
+    this.scene.traverseVisible(o=>{
+      if(!(o instanceof T.Mesh)||Array.isArray(o.material)||!o.material.transparent)return
+      transparent.add(o.material.uuid);transparentCalls+=o.material.side===T.DoubleSide&&!o.material.forceSinglePass?2:1
+    })
+    return {...this.renderer.info.render,mainCalls:this.mainCalls,transparentMaterials:transparent.size,transparentCalls}
   }
   get pixelRatio() { return this.renderer.getPixelRatio() }
   get shadowSize() { return this.key.shadow.mapSize.x }
@@ -203,7 +232,7 @@ export class TableView {
   private mesh(geo: T.BufferGeometry,material: T.Material, x: number,y: number,h: number, parent: T.Object3D = this.stage, shadow=true) {
     const o = new T.Mesh(geo,material)
     o.position.copy(v(x,y,h)); o.castShadow = shadow; o.receiveShadow = true
-    parent.add(o)
+    parent.add(o);this.trackDraw(o)
     return o
   }
   private box(x: number,y: number,h: number,w: number,d: number,t: number,m: T.Material,parent=this.stage,shadow=true) {
@@ -231,25 +260,113 @@ export class TableView {
     return {material,at:point?v(x,y,h):undefined,heat:0,baseline}
   }
 
+  private trackDraw(o:T.Object3D){
+    if(o instanceof T.Mesh||o instanceof T.Line||o instanceof T.Points)
+      o.onBeforeRender=(_renderer,_scene,_camera,_geometry,material)=>{
+        this.mainCalls+=material.transparent&&material.side===T.DoubleSide&&!material.forceSinglePass?2:1
+      }
+  }
+  private instanceBoxes(){
+    const groups=new Map<string,{sources:T.Mesh<T.BoxGeometry,T.MeshStandardMaterial>[];lamp:boolean}>()
+    this.stage.traverse(o=>{
+      if(!(o instanceof T.Mesh)||!(o.geometry instanceof T.BoxGeometry)||Array.isArray(o.material)||!(o.material instanceof T.MeshStandardMaterial)||o.material.transparent)return
+      const lamp=o.material.emissive.getHex()!==0,key=lamp?'lamp':o.material.uuid+':'+Number(o.castShadow)
+      if(!groups.has(key))groups.set(key,{sources:[],lamp})
+      groups.get(key)!.sources.push(o as T.Mesh<T.BoxGeometry,T.MeshStandardMaterial>)
+    })
+    for(const {sources,lamp} of groups.values()){
+      if(sources.length<2)continue
+      const material=lamp?new T.MeshStandardMaterial({color:0x666666,emissive:0xffffff,roughness:.35,metalness:.12}):sources[0].material
+      if(lamp)material.onBeforeCompile=shader=>{
+        shader.fragmentShader=shader.fragmentShader.replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n#ifdef USE_COLOR\n totalEmissiveRadiance *= vColor;\n#endif')
+      }
+      const mesh=new T.InstancedMesh(new T.BoxGeometry(1,1,1),material,sources.length)
+      mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);mesh.frustumCulled=false;mesh.receiveShadow=true;mesh.castShadow=!lamp&&sources[0].castShadow
+      sources.forEach(source=>{source.userData.instanceSource=true;source.layers.set(31);source.castShadow=false})
+      this.stage.add(mesh);this.instancedBoxes.push({mesh,sources,lamp})
+    }
+    this.updateInstances()
+  }
+  private updateInstances(){
+    this.stage.updateMatrixWorld(true)
+    const scale=new T.Matrix4(),color=new T.Color()
+    for(const {mesh,sources,lamp} of this.instancedBoxes){
+      sources.forEach((source,i)=>{
+        let visible=true,node:T.Object3D|null=source
+        while(node){visible&&=node.visible;node=node.parent}
+        const p=source.geometry.parameters
+        scale.makeScale(visible?p.width:0,visible?p.height:0,visible?p.depth:0)
+        mesh.setMatrixAt(i,source.matrixWorld.clone().multiply(scale))
+        if(lamp)mesh.setColorAt(i,color.copy(source.material.emissive).multiplyScalar(.13+source.material.emissiveIntensity))
+      })
+      mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true
+    }
+  }
+
+  private batchLampFaces(){
+    this.stage.updateMatrixWorld(true)
+    const sources:T.Mesh<T.ShapeGeometry,T.MeshStandardMaterial>[]=[]
+    this.stage.traverse(o=>{
+      if(!(o instanceof T.Mesh)||!(o.geometry instanceof T.ShapeGeometry)||Array.isArray(o.material)||!(o.material instanceof T.MeshStandardMaterial)||!o.material.emissive.getHex())return
+      for(let p:T.Object3D|null=o;p;p=p.parent)if(p.userData.dynamic)return
+      sources.push(o as T.Mesh<T.ShapeGeometry,T.MeshStandardMaterial>)
+    })
+    const parts:T.BufferGeometry[]=[],slots:{material:T.MeshStandardMaterial;start:number;count:number}[]=[]
+    let start=0
+    for(const source of sources){
+      const part=(source.geometry.index?source.geometry.toNonIndexed():source.geometry.clone()).applyMatrix4(source.matrixWorld)
+      const count=part.attributes.position.count
+      slots.push({material:source.material,start,count});start+=count;parts.push(part)
+    }
+    const geometry=mergeGeometries(parts)!;parts.forEach(g=>g.dispose())
+    geometry.setAttribute('color',new T.BufferAttribute(new Float32Array(start*3),3).setUsage(T.DynamicDrawUsage))
+    const material=new T.MeshStandardMaterial({color:0x666666,emissive:0xffffff,vertexColors:true,roughness:.35,metalness:.12})
+    material.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>\n totalEmissiveRadiance *= vColor;')
+    }
+    const mesh=new T.Mesh(geometry,material);mesh.receiveShadow=true;this.stage.add(mesh)
+    sources.forEach(source=>{source.removeFromParent();source.geometry.dispose()})
+    this.lampFaces={geometry,slots}
+  }
+  private updateLampFaces(){
+    if(!this.lampFaces)return
+    const {geometry,slots}=this.lampFaces,color=geometry.attributes.color
+    for(const {material,start,count} of slots){
+      const c=material.emissive,k=.13+material.emissiveIntensity
+      for(let i=start;i<start+count;i++)color.setXYZ(i,c.r*k,c.g*k,c.b*k)
+    }
+    color.needsUpdate=true
+  }
+
   private batchStaticMeshes() {
     this.stage.updateMatrixWorld(true)
-    const groups = new Map<string,T.Mesh[]>()
-    for(const mesh of this.stage.children) {
-      if(!(mesh instanceof T.Mesh)||Array.isArray(mesh.material)||mesh.material.transparent)continue
-      const key=mesh.material.uuid+':'+Number(mesh.castShadow)+':'+Number(mesh.receiveShadow)
-      if(!groups.has(key))groups.set(key,[])
-      groups.get(key)!.push(mesh)
-    }
-    for(const items of groups.values()) {
-      if(items.length<3)continue
-      const parts=items.map(mesh=>(mesh.geometry.index?mesh.geometry.toNonIndexed():mesh.geometry.clone()).applyMatrix4(mesh.matrix))
-      const merged=mergeGeometries(parts)
-      parts.forEach(geometry=>geometry.dispose())
-      if(!merged)continue
-      const first=items[0],group=new T.Mesh(merged,first.material)
-      group.castShadow=first.castShadow;group.receiveShadow=first.receiveShadow
-      this.stage.add(group)
-      items.forEach(mesh=>{this.stage.remove(mesh);mesh.geometry.dispose()})
+    // Merge static descendants within each moving root, so nested hardware is batched
+    // without baking a flipper, ejector or cap into the fixed cabinet.
+    const roots:T.Object3D[]=[this.stage]
+    this.stage.traverse(o=>{if(o.userData.dynamic)roots.push(o)})
+    for(const root of roots){
+      const inverse=root.matrixWorld.clone().invert(),groups=new Map<string,T.Mesh[]>()
+      const visit=(node:T.Object3D)=>{
+        for(const child of node.children){
+          if(child.userData.dynamic)continue
+          if(child instanceof T.Mesh&&!(child instanceof T.InstancedMesh)&&!child.userData.instanceSource&&!Array.isArray(child.material)&&!child.material.transparent){
+            const key=child.material.uuid+':'+Number(child.castShadow)+':'+Number(child.receiveShadow)
+            if(!groups.has(key))groups.set(key,[])
+            groups.get(key)!.push(child)
+          }
+          visit(child)
+        }
+      }
+      visit(root)
+      for(const items of groups.values()){
+        if(items.length<2)continue
+        const parts=items.map(item=>(item.geometry.index?item.geometry.toNonIndexed():item.geometry.clone()).applyMatrix4(inverse.clone().multiply(item.matrixWorld)))
+        const merged=mergeGeometries(parts);parts.forEach(g=>g.dispose())
+        if(!merged)continue
+        const first=items[0],group=new T.Mesh(merged,first.material)
+        group.castShadow=first.castShadow;group.receiveShadow=first.receiveShadow;root.add(group)
+        items.forEach(item=>{item.removeFromParent();item.geometry.dispose()})
+      }
     }
   }
 
@@ -258,8 +375,7 @@ export class TableView {
     texture.colorSpace=T.SRGBColorSpace
     texture.anisotropy=this.renderer.capabilities.getMaxAnisotropy()
     const surface = new T.MeshPhysicalMaterial({ map:texture, roughness:.34, metalness:.08, clearcoat:.9,clearcoatRoughness:.14,envMap:this.scene.environment,envMapIntensity:.07 })
-    const floor = this.mesh(new T.PlaneGeometry(SURFACE.x,SURFACE.y),surface,0,SURFACE.center,0, this.stage,false)
-    floor.rotation.x=-Math.PI/2
+    this.mesh(perforatedDeck(SURFACE.x,SURFACE.y,SURFACE.center),surface,0,0,0,this.stage,false)
     const woodCanvas=document.createElement('canvas');woodCanvas.width=128;woodCanvas.height=512
     const wood=woodCanvas.getContext('2d')!
     wood.fillStyle='#302018';wood.fillRect(0,0,128,512)
@@ -271,12 +387,12 @@ export class TableView {
     }
     const grain=new T.CanvasTexture(woodCanvas);grain.colorSpace=T.SRGBColorSpace
     const walnut=new T.MeshStandardMaterial({map:grain,roughness:.48,metalness:.03})
-    this.box(0,9.35,-.46,12.76,22.18,.85,walnut)
+    this.mesh(perforatedDeck(12.76,22.18,9.35,.85),walnut,0,0,-.885)
     this.box(0,9.35,-.90,12.95,22.33,.19,this.steel)
     this.box(0,-1.71,-.09,12.77,.24,.43,this.steel)
     this.box(0,20.34,-.03,12.77,.22,.42,this.steel)
     this.box(0,-1.83,-.34,12.22,.025,.071,this.railCore,this.stage,false)
-    const glass = new T.MeshPhysicalMaterial({color:0x94bddb,metalness:.51,roughness:.21,clearcoat:1,transparent:true,opacity:.30,depthWrite:false})
+    const glass=this.acrylic
     for (const side of [-1,1]) {
       this.box(side*6.12,9.35,.08,.25,22.01,.27,walnut)
       this.box(side*6.28,9.35,-.15,.16,22.02,.34,this.steel)
@@ -288,7 +404,7 @@ export class TableView {
         this.box(side*6.12,y,.253,.08,.013,.008,this.chrome,this.stage,false)
       }
     }
-    const pad=new T.Mesh(new T.PlaneGeometry(160,160),new T.ShadowMaterial({opacity:.32}))
+    const pad=new T.Mesh(new T.PlaneGeometry(160,160),mat(0x080b10,0,1))
     pad.rotation.x=-Math.PI/2; pad.position.y=-1.04; pad.position.z=-9; pad.receiveShadow=true
     this.scene.add(pad)
   }
@@ -296,6 +412,11 @@ export class TableView {
   private buildRails() {
     RAILS.forEach((rail,i)=>{
       if(rail===SHOOTER_GATE)return
+      if(rail===TOP_VANE||rail===TOP_FEED_VANE){
+        const dx=rail.b.x-rail.a.x,dy=rail.b.y-rail.a.y
+        const plate=this.box((rail.a.x+rail.b.x)/2,(rail.a.y+rail.b.y)/2,.24,Math.hypot(dx,dy),.075,.29,this.chrome)
+        plate.rotation.y=Math.atan2(dy,dx);return
+      }
       const {a,b,r,index}=rail
       const outer=i<5
       const h=outer?.41:.25
@@ -370,25 +491,8 @@ export class TableView {
       this.torus(p.x,p.y,.153,p.r-.036,.038,bumperRubber)
       this.disc(p.x,p.y,.249,p.r*.68,.097,this.chrome)
     })
-    ;[SCOOP].forEach(p=>{
-      this.disc(p.x,p.y,.019,p.r+.1,.042,mat(0x090f1a,.24,.52)).castShadow=false
-      const root=new T.Group();root.position.copy(v(p.x,p.y));this.stage.add(root)
-      for(let i=0;i<3;i++){
-        const ring=this.torus(0,0,.045+i*.05,p.r*(.45+i*.24),.019,lightMat(PALETTE.cyan,.5),root)
-        ring.rotation.y=i*.14
-      }
-      for(let i=0;i<3;i++){
-        const a=i*Math.PI*2/3
-        this.disc(Math.cos(a)*p.r,Math.sin(a)*p.r,.16,.045,.033,lightMat(PALETTE.cyan,1),root)
-      }
-      this.scoopRings.push(root)
-      this.torus(p.x,p.y,.078,p.r+.08,.035,this.chrome)
-    })
-    // Flush launch socket: every extra ball has a visible physical origin.
-    const outlet=EXTRA_BALL_FEEDS[0]
-    this.disc(outlet.x,outlet.y,.015,.31,.035,this.dark)
-    this.torus(outlet.x,outlet.y,.036,.29,.025,this.chrome)
-    this.torus(outlet.x,outlet.y,.042,.235,.012,lightMat(PALETTE.amber,.55))
+    this.scoop=scoopHardware(this.hardwareMaterials());this.stage.add(this.scoop.root)
+    this.midfield=midfieldHardware(this.hardwareMaterials());this.stage.add(this.midfield.root)
     // A solid machined reactor is the single central bash toy.
     this.core.position.copy(v(CORE.x,CORE.y));this.stage.add(this.core)
     this.disc(0,0,.16,.73,.30,this.steel,this.core)
@@ -417,9 +521,8 @@ export class TableView {
       segment.rotation.set(-Math.PI/2,0,i*Math.PI/2+.06)
       this.reviveSegments.push(m)
     }
-    this.reviveRing.position.copy(v(LOWER_CENTER,3.5,.05));this.stage.add(this.reviveRing)
-    this.torus(0,0,0,1,.028,lightMat(PALETTE.cyan,2),this.reviveRing)
-    this.torus(0,0,.015,.84,.016,lightMat(PALETTE.amber,1.6),this.reviveRing)
+    this.stage.add(this.reviveRing)
+    this.torus(0,0,0,.245,.012,lightMat(PALETTE.cyan,.5),this.reviveRing)
     this.well.position.copy(v(WELL.x,WELL.y));this.stage.add(this.well)
     for(let j=0;j<3;j++){
       const points=Array.from({length:64},(_,i)=>{
@@ -451,7 +554,6 @@ export class TableView {
       this.disc(x,5.68,.49,.12,.057,f.material)
       this.slings.push(f)
       const outX=LOWER_CENTER+sign*4.55, m=lightMat(PALETTE.cyan,0)
-      m.transparent=true;m.opacity=.82;m.depthWrite=false
       for(const dx of [-.43,.43]){
         this.disc(outX+dx,4.12,.10,.045,.18,this.chrome)
         this.disc(outX+dx,4.12,.20,.032,.035,m)
@@ -508,39 +610,9 @@ export class TableView {
   }
 
   private buildRamp() {
-    const n=126
-    const rails:[T.Vector3[],T.Vector3[],T.Vector3[],T.Vector3[]]=[[],[],[],[]]
-    const edges = (t:number) => {
-      const p=rampAt(t), a=rampAt(t-.003), b=rampAt(t+.003)
-      const length=Math.hypot(b.x-a.x,b.y-a.y)||1
-      return {p,x:-(b.y-a.y)/length,y:(b.x-a.x)/length}
-    }
-    for(let i=0;i<=n;i++) {
-      const t=i/n, {p,x,y}=edges(t), flare=Math.max(0,1-t/.095)
-      ;[-.14,.14,-.22-flare*.46,.22+flare*.46].forEach((d,j)=>rails[j].push(v(p.x+x*d,p.y+y*d,p.z+(j<2?.058:.38))))
-    }
-    rails.forEach((r,i)=>this.tube(r,i<2?.039:.027,this.chrome,false,196))
-    for(let i=0;i<=28;i++) {
-      const {p,x,y}=edges(i/28)
-      this.rod(v(p.x-x*.24,p.y-y*.24,p.z+.037),v(p.x+x*.24,p.y+y*.24,p.z+.037),.043,this.steel)
-      if(i%3===0) for(const d of [-1,1]) {
-        this.rod(v(p.x+x*d*.23,p.y+y*d*.23,p.z+.018),v(p.x+x*d*.24,p.y+y*d*.24,p.z+.38),.033,this.chrome)
-      }
-      if(i%5===3) {
-        const preferred=i<10?1:-1
-        const d=[preferred,-preferred].find(side=>BUMPERS.every(b=>Math.hypot(p.x+x*side*.25-b.x,p.y+y*side*.25-b.y)>b.r+.23))
-        if(d!==undefined) {
-          this.rod(v(p.x+x*d*.25,p.y+y*d*.25,.1),v(p.x+x*d*.23,p.y+y*d*.23,p.z+.10),.075,this.steel)
-          this.disc(p.x+x*d*.25,p.y+y*d*.25,.08,.16,.14,this.steel)
-        }
-      }
-      if(i%2===0) {
-        const f=this.flash(PALETTE.amber,p.x,p.y,p.z+.35,.045)
-        this.box(p.x+x*.26,p.y+y*.26,p.z+.366,.102,.105,.074,f.material,this.stage,false)
-        this.rampLamps.push(f)
-      }
-    }
-
+    const ramp=rampHardware(this.hardwareMaterials());this.stage.add(ramp.root)
+    this.rampLamps.push(...ramp.lamps.map(l=>({material:l.material,heat:0,baseline:.20})))
+    this.rampDistances=ramp.lamps.map(l=>l.distance)
   }
 
   event(e:Event) {
@@ -552,11 +624,16 @@ export class TableView {
         color=new T.Color(BUMPERS[i].color).getHex()
         count=6;this.shake=Math.max(this.shake,.012);break
       }
+      case 'satellite':this.satelliteHeat[i]=1;color=i?PALETTE.cyan:PALETTE.amber;count=4;break
+      case 'star':color=PALETTE.amber;count=3;break
+      case 'leftSpinner':count=3;break
+      case 'island':this.targetFlashes[i+6].heat=1;count=3;break
       case 'sling': this.slings[i].heat=1; color=i===0?PALETTE.red:PALETTE.cyan;break
       case 'lane': case 'skill': this.laneFlashes[i].heat=1; color=PALETTE.amber; break
       case 'target':case 'armor':
         if(e.index!==undefined){this.targetFlashes[i].heat=1;color=TARGETS[i].color}else color=0xb3de76;break
       case 'kickFire': color=PALETTE.amber;count=10;break
+      case 'rail':color=0xaebcc6;count=2;break
       case 'orbit':case 'rubber':return
       case 'ramp': this.rampLamps.forEach(f=>f.heat=1); count=9;break
       case 'jackpot': case 'multiball': case 'mission':
@@ -603,8 +680,8 @@ export class TableView {
         const ribbon=new T.BufferGeometry()
         ribbon.setAttribute('position',new T.BufferAttribute(new Float32Array(9),3).setUsage(T.DynamicDrawUsage))
         ribbon.setAttribute('color',new T.Float32BufferAttribute([.85,.9,1,.6,.5,.6,.7,.25,.2,.25,.3,0],4))
-        const streak=new T.Line(ribbon,new T.LineBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,blending:T.AdditiveBlending}))
-        streak.frustumCulled=false;this.stage.add(streak)
+        const streak=new T.Line(ribbon,new T.LineBasicMaterial({vertexColors:true,depthWrite:false}))
+        streak.frustumCulled=false;this.stage.add(streak);this.trackDraw(streak)
         m={steel:this.mesh(this.ballGeometry,this.ballMat,0,0,0,this.stage,false),shadow:this.mesh(this.shadowGeometry,this.blobMaterial,0,0,.012,this.stage,false),trail:streak,last:v(b.x,b.y,RADIUS+b.z+.026)}
         this.balls.set(b.id,m)
       }
@@ -628,22 +705,23 @@ export class TableView {
     this.spring.scale.z=1-game.charge*.57
     this.spring.position.z=-1.03+game.charge*.32
     this.spinner.rotation.x=game.spinner
-    const gateOpen=game.balls.some(b=>b.mode==='shooter'&&b.y>13.8 || b.mode==='orbit'&&b.t<.34)
-    this.shooterGate.rotation.z=T.MathUtils.damp(this.shooterGate.rotation.z,gateOpen?1.37:0,35,dt)
+    this.midfield.spinner.rotation.x=game.leftSpinner
+    this.shooterGate.rotation.z=game.director.gateAngle
     const orbitOpen=game.balls.some(b=>b.mode==='leftOrbit'&&Math.abs(b.y-LEFT_ORBIT.gateY)<1.46)
     this.orbitGate.rotation.y=T.MathUtils.damp(this.orbitGate.rotation.y,orbitOpen?1.46:0,31,dt)
-    const postHeight=rules.postActive?.045:-.23
+    const postHeight=game.postActive?.045:-.23
     this.post.position.y=T.MathUtils.damp(this.post.position.y,postHeight,34,dt)
     this.postLamp.color.set(rules.postWarning?PALETTE.red:PALETTE.cyan);this.postLamp.emissive.copy(this.postLamp.color)
-    this.postLamp.emissiveIntensity=rules.postActive?(rules.postWarning?.22+1.6*(.5+.5*Math.sin(time*20)):.88):0
+    this.postLamp.emissiveIntensity=game.postActive?(rules.postWarning?.22+1.6*(.5+.5*Math.sin(time*20)):.88):0
     this.key.intensity=rules.countdown>0?.75:2.5
     this.coreLamp.emissive.setHex(rules.armorLeft?PALETTE.amber:PALETTE.red)
     this.coreLamp.emissiveIntensity=rules.armorLeft?.25+.12*Math.sin(time*2):.8+.7*Math.sin(time*12)
     this.coreRing.rotation.y=time*(rules.armorLeft?.4:3)
     this.coreRing.position.y=T.MathUtils.damp(this.coreRing.position.y,rules.armorLeft?.82:1.13,8,dt)
-    this.reviveWave=game.balls.some(b=>b.mode==='revive')?Math.max(.75,this.reviveWave):Math.max(0,this.reviveWave-dt*1.8)
-    this.reviveRing.visible=this.reviveWave>0
-    this.reviveRing.scale.setScalar(1+(1-this.reviveWave)*4)
+    this.reviveWave=!!game.guarantee?.waiting?Math.max(.75,this.reviveWave):Math.max(0,this.reviveWave-dt*1.8)
+    const returning=game.guarantee?.active?game.balls.find(b=>b.id===game.guarantee!.ballId):undefined
+    this.reviveRing.visible=!!returning&&returning.mode!=='ready'
+    if(returning)this.reviveRing.position.copy(v(returning.x,returning.y,returning.z+.045))
     const lights: {flash:Flash; strength:number}[] = []
     const update=(f:Flash,active=0)=>{
       f.heat*=Math.exp(-dt*4.65)
@@ -663,24 +741,28 @@ export class TableView {
       this.targets[i].position.y=T.MathUtils.damp(this.targets[i].position.y,rules.targets[i]?-.28:.31,19,dt)
     })
     const runner=game.balls.find(b=>b.mode==='ramp')
-    this.rampLamps.forEach((f,i)=>update(f,attack*(rules.countdown>0?2:.12)+ (runner && Math.abs(runner.t*14-i)<2 ? 1.5:0)))
-    this.scoopRings.forEach(root=>{
-      root.rotation.y=time*.65
-      const captured=game.balls.find(b=>b.mode==='scoop'&&b.t<.45)
-      root.scale.setScalar(captured?1-Math.min(.4,captured.t):1)
+    this.rampLamps.forEach((f,i)=>update(f,(rules.rampBoost>0?.5+.4*Math.sin(time*7):0)+attack*(rules.countdown>0?2:.12)+ (runner && Math.abs(rampPath.distance(runner.t)-this.rampDistances[i])<.55 ? 1.5:0)))
+    const captured=game.balls.find(b=>b.mode==='scoop')
+    const lift=captured?Math.min(1,Math.max(0,(captured.t-.30)/.15)):0
+    this.scoop.spoon.position.y=-.32+lift*.30
+    this.scoop.spoon.rotation.x=captured&&captured.t>.45?-.45:0
+    this.midfield.caps.forEach((cap,i)=>{
+      this.satelliteHeat[i]*=Math.exp(-dt*12);cap.position.y=.30-this.satelliteHeat[i]*.065
+      this.midfield.satelliteLights[i].emissiveIntensity=.25+this.satelliteHeat[i]*.9
     })
+    this.midfield.stars.forEach((m,i)=>m.emissiveIntensity=rules.starMask&(1<<i)?.8:.11)
     this.well.visible=!!rules.gravity;this.well.rotation.y=-time*.65
     this.chargeTicker.forEach((f,i)=>{
       this.light(f.material,game.charge>=.98?0xa8f4ff:i<2?0x78cfc5:i<5?PALETTE.amber:PALETTE.cyan,.15)
       update(f,game.charge*7>i?1.75:0)
     })
     this.kickbacks.forEach((m,i)=>{
-      const lit=rules.kickbacks[i]&&!rules.tilted
+      const lit=game.shieldActive(i)
       m.emissiveIntensity=lit?1.05:0;this.shieldBeams[i].visible=lit
     })
     this.reviveSegments.forEach((m,i)=>{
       const filled=!rules.tilted&&(rules.reviveCharges>0||rules.reviveEnergy>=(i+1)*25)
-      m.emissiveIntensity=filled?.65+.13*Math.sin(time*2):0
+      m.emissiveIntensity=game.guarantee?.active?.5+.45*Math.sin(time*9):filled?.65+.13*Math.sin(time*2):0
     })
     lights.sort((a,b)=>b.strength-a.strength)
     this.lightPool.forEach((light,i)=>{
@@ -734,6 +816,14 @@ export class TableView {
     const damp=1-Math.exp(-dt*(this.cameraIndex===2?5.8:8))
     this.aim.lerp(target,damp);this.eye.lerp(eye,damp)
     this.camera.position.copy(this.eye);this.camera.lookAt(this.aim)
+    if(this.inspection){
+      const shot=this.inspection==='scoop'?{target:v(SCOOP.x,SCOOP.y,-.03),offset:new T.Vector3(1.3,2.4,2.5)}:
+        this.inspection==='ramp'?{target:v(-3.65,12,.55),offset:new T.Vector3(5.2,4.2,6.6)}:
+        {target:v(-.6,8.7,.1),offset:new T.Vector3(0,10,5.2)}
+      this.camera.position.copy(shot.target).add(shot.offset);this.camera.lookAt(shot.target)
+    }
+    this.updateInstances();this.updateLampFaces()
+    this.mainCalls=0
     if(this.bloom)this.composer.render(dt);else this.renderer.render(this.scene,this.camera)
   }
 }

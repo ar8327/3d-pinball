@@ -1,0 +1,152 @@
+import {describe,it,expect} from 'vitest'
+import {BallDirector} from './ball-director'
+import {Pinball,STEP} from './physics'
+import {PLUNGER,SHOOTER_GATE,LANE_LINE,LANES,BUMPERS,RADIUS,SCOOP,CORE} from './table'
+const run=(g:Pinball,seconds:number)=>{for(let i=0;i<Math.ceil(seconds/STEP);i++)g.step()}
+const free=(g:Pinball)=>{g.start();const b=g.balls[0];Object.assign(b,{mode:'play',x:0,y:8,vx:0,vy:0});return b}
+
+describe('固定三球与唯一发球道',()=>{
+  it('稳定身份贯穿漏球、复活、结算、重开；epoch 隔绝旧预约',()=>{
+    const g=new Pinball(),objects=[...g.director.inventory],epoch=g.director.epoch
+    free(g);Object.assign(g.balls[0],{y:.4});g.step()
+    expect(g.rules.totalRevives).toBe(1);expect(g.ballBudget).toBe(1)
+    expect(g.director.queue[0].reason).toBe('revive')
+    run(g,4);expect(g.launches).toBe(1)
+    g.reset();expect(g.director.epoch).toBe(epoch+1);expect(g.director.queue).toHaveLength(0)
+    for(let i=0;i<3;i++){expect(g.director.inventory[i]).toBe(objects[i]);expect(objects[i].id).toBe(i)}
+    expect(g.balls).toHaveLength(1);expect(g.balls[0].mode).toBe('ready')
+  })
+  it('倒数预装至 SEATED，归零同子步复核击发；第三球等待前球尾出通道',()=>{
+    const g=new Pinball();free(g);g.rules.startMultiball(15)
+    run(g,.8);expect(g.director.lane).toBe('SEATED');expect(g.launches).toBe(0)
+    const seated=g.director.current!.ballId
+    while(g.rules.countdown>STEP)g.step()
+    expect(g.launches).toBe(0)
+    while(g.rules.countdown>0)g.step()
+    expect(g.launches).toBe(1);expect(g.director.inventory[seated].mode).toBe('shooter')
+    expect(g.rules.save).toBeCloseTo(15)
+    for(let i=0;i<1200;i++){
+      g.step();expect(g.balls.filter(b=>b.mode==='shooter'||b.mode==='orbit').length).toBeLessThanOrEqual(1)
+      expect(g.director.inventory).toHaveLength(3)
+    }
+    run(g,4);expect(g.launches).toBeGreaterThanOrEqual(2)
+    const fires=g.director.log.filter(e=>e.event==='FIRING')
+    expect(fires[1].time-fires[0].time).toBeGreaterThan(.65)
+  })
+  it('预装后出口被占则归零不点火，净空稳定后才启动',()=>{
+    const g=new Pinball(),b=free(g);g.rules.startMultiball();run(g,.8)
+    Object.assign(b,{x:LANES[0],y:19.0,vx:0,vy:0,mode:'play'})
+    // Keep the obstacle at the exit while exercising the director, without advancing its physics.
+    const d=g.director;d.current!.notBefore=0
+    for(let i=0;i<300;i++)d.tick(STEP,1+i*STEP,()=>{throw Error('occupied firing')})
+    expect(d.lane).toBe('SEATED');b.y=17.5
+    let fired=0
+    for(let i=0;i<100;i++)d.tick(STEP,2+i*STEP,()=>fired++)
+    expect(fired).toBe(1)
+  })
+  it('止回门球压扫掠区时不关门；排空连续 .10s 后才释放',()=>{
+    const d=new BallDirector(),b=d.inventory[0]
+    b.mode='play';Object.assign(b,{x:SHOOTER_GATE.a.x+.25,y:SHOOTER_GATE.a.y})
+    d.gate='CLOSING';d.gateAngle=1.0
+    d.tick(.1,1,()=>{});expect(d.gateAngle).toBe(1)
+    b.x=0;b.y=8;d.tick(.1,1.1,()=>{});expect(d.gate).toBe('CLOSED')
+  })
+  it.each([[12,15],[15,12]])('重叠保护 %i/%i 取大值，倒数漏球仍保留三颗预算',(a,b)=>{
+    const g=new Pinball(),ball=free(g);g.rules.startMultiball(a);run(g,.3);g.rules.startMultiball(b)
+    ball.y=.4;g.step();expect(g.ballBudget).toBe(3);expect(g.rules.multiProtection).toBe(15)
+    while(g.rules.countdown>0)g.step()
+    expect(g.rules.save).toBeCloseTo(15);expect(g.rules.totalRevives).toBe(0)
+    run(g,9);expect(g.ballBudget).toBe(3);expect(g.director.recoveries).toBe(0)
+    // All three physical balls draining in the same substep reserve exactly three replacements.
+    g.director.inventory.forEach((b,i)=>Object.assign(b,{mode:'play',x:i-1,y:.4,vx:0,vy:0}))
+    g.step();expect(g.ballBudget).toBe(3);expect(g.pendingSpawns).toBe(3)
+    expect(g.rules.totalRevives).toBe(0)
+    g.rules.startMultiball(15);g.step();expect(g.ballBudget).toBe(3)
+    expect(new Set([...g.director.queue,...(g.director.current?[g.director.current]:[])].map(s=>s.ballId)).size).toBe(3)
+  })
+  it('Tilt 归还已装未发球并取消队列，绝不减少在场球身份',()=>{
+    const g=new Pinball(),b=free(g);g.rules.startMultiball();run(g,.8)
+    b.mode='play';for(let i=0;i<4;i++)g.nudge();g.step()
+    expect(g.pendingSpawns).toBe(0);expect(g.ballBudget).toBe(1);expect(g.balls[0]).toBe(b)
+    b.y=.4;g.step();expect(g.rules.ball).toBe(2);expect(g.ballBudget).toBe(1)
+    run(g,.01);expect(g.rules.coreHits).toBe(0)
+    for(let i=0;i<3;i++)g.rules.hit('target',0,0,i)
+    g.rules.hit('core',CORE.x,CORE.y);g.rules.tick(.2,false);g.rules.hit('core',CORE.x,CORE.y)
+    expect(g.rules.multiball).toBe(true);expect(g.rules.countdown).toBe(1.2)
+  })
+})
+
+describe('设备独占与独立接触反馈',()=>{
+  it('滚道后 0.05 秒内不同缓冲器命中全部计分并发出声光事件',()=>{
+    const g=new Pinball(),b=free(g)
+    Object.assign(b,{x:LANES[1],y:LANE_LINE+.001,vx:0,vy:-8});g.step()
+    expect(g.rules.events.some(e=>e.cue==='lane'||e.cue==='skill')).toBe(true)
+    const score=g.rules.score
+    for(const p of BUMPERS){
+      Object.assign(b,{x:p.x,y:p.y-p.r-RADIUS-.001,vx:0,vy:8});g.step()
+    }
+    expect(g.time).toBeLessThan(.05);expect(g.rules.score).toBeGreaterThan(score)
+    expect(g.rules.events.filter(e=>e.cue==='bumper')).toHaveLength(3)
+    // Separation rearms the first bumper, without waiting on another device's timer.
+    Object.assign(b,{x:0,y:8});g.step()
+    const p=BUMPERS[0];Object.assign(b,{x:p.x,y:p.y-p.r-RADIUS-.001,vx:0,vy:8});g.step()
+    expect(g.rules.events.filter(e=>e.cue==='bumper')).toHaveLength(4)
+  })
+  it('两球趋向捕球井，忙井实体偏转第二球，弹射全程只返还原球',()=>{
+    const g=new Pinball(),a=free(g),b=g.director.inventory[1];g.rules.multiball=true
+    Object.assign(a,{x:SCOOP.x,y:SCOOP.y})
+    Object.assign(b,{mode:'play',x:SCOOP.x+.7,y:SCOOP.y,vx:-8,vy:0});g.step()
+    let closest=Infinity
+    for(let i=0;i<600;i++){
+      g.step();closest=Math.min(closest,Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z))
+      expect(g.balls.filter(b=>b.mode==='scoop').length).toBeLessThanOrEqual(1)
+    }
+    expect(closest).toBeGreaterThanOrEqual(2*RADIUS)
+    expect(g.rules.events.filter(e=>e.cue==='scoop')).toHaveLength(1)
+    expect(g.director.inventory[a.id]).toBe(a)
+  })
+  it('发射弧和自由球相遇也进行连续球碰撞，不按 mode 豁免',()=>{
+    const g=new Pinball(),a=free(g),b=g.director.inventory[1];g.rules.multiball=true
+    Object.assign(a,{x:0,y:18.8,vx:8,vy:0,mode:'orbit',t:.9,pathSpeed:8})
+    Object.assign(b,{x:.3,y:18.8,vx:-8,vy:0,mode:'play'})
+    const engine=g as unknown as {pairs:(p:Map<number,{x:number;y:number;z:number}>)=>void}
+    engine.pairs(new Map([a,b].map(b=>[b.id,{x:b.x,y:b.y,z:0}])))
+    expect(Math.hypot(a.x-b.x,a.y-b.y)).toBeGreaterThanOrEqual(2*RADIUS)
+    expect(a.mode).toBe('play')
+  })
+  it('运输故障仅复位一次，第二次暂停留住球权',()=>{
+    const d=new BallDirector();d.fire(0,.6)
+    for(let i=0;i<2600;i++)d.tick(STEP,i*STEP,()=>{})
+    expect(d.recoveries).toBe(1);expect(d.budget).toBe(1)
+    // The same service retries rather than allocating a new physical object.
+    d.gate='CLOSED';d.gateAngle=0;d.tick(.2,5,()=>{});d.fire(5,.6)
+    for(let i=0;i<2600;i++)d.tick(STEP,5+i*STEP,()=>{})
+    expect(d.fault).toContain('transport_timeout');expect(d.recoveries).toBe(1)
+    expect(d.budget).toBe(1);expect(d.inventory[0].x).toBe(PLUNGER.x)
+  })
+})
+it('恢复球优先于未发增援，同级 FIFO，正在装填的球不被抢占',()=>{
+  const d=new BallDirector(),current=d.current
+  d.request(d.inventory[1],'reinforcement',0);d.request(d.inventory[2],'save',0)
+  expect(d.queue.map(s=>s.ballId)).toEqual([2,1]);expect(d.current).toBe(current)
+})
+it('止回门碰撞体和显示读取同一角度，抬门仅留下球高范围内的铰链段',()=>{
+  const d=new BallDirector(),closed=d.gateCollider(RADIUS+.026)!
+  expect(closed.b).toEqual(SHOOTER_GATE.b)
+  d.gateAngle=1.37
+  const open=d.gateCollider(RADIUS+.026)!
+  expect(Math.hypot(open.b.x-open.a.x,open.b.y-open.a.y)).toBeLessThan(.2)
+  expect(d.gateCollider(-1)).toBeUndefined()
+})
+it('发射弧撞球后自由回滚至底部接球器，原球重新排队且两球不会困在槽底',()=>{
+  const g=new Pinball();free(g);g.rules.multiball=true;g.rules.save=12
+  const [a,b]=g.director.inventory.slice(1)
+  Object.assign(a,{mode:'play',x:5.37,y:1.36,vx:0,vy:-2})
+  Object.assign(b,{mode:'play',x:4.94,y:1.36,vx:0,vy:-2})
+  run(g,.03)
+  expect(g.director.log.filter(e=>e.event==='receiver_return')).toHaveLength(2)
+  expect(g.ballBudget).toBe(3);expect(g.director.inventory[1]).toBe(a);expect(g.director.inventory[2]).toBe(b)
+  run(g,8)
+  expect(g.idleKicks).toBe(0);expect(g.director.recoveries).toBe(0);expect(g.fault).toBe('')
+  expect(g.launches).toBeGreaterThanOrEqual(2)
+})
