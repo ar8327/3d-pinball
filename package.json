@@ -1,7 +1,19 @@
 {
   "name": "pinball-3d",
   "version": "1.0.0",
-  "private": true,
+  "description": "Starship Cadet 3D Pinball — offline Three.js + TypeScript arcade pinball with 600Hz continuous collision physics, procedural PBR hardware, and Web Audio dynamic soundtrack.",
+  "license": "MIT",
+  "keywords": [
+    "pinball",
+    "3d",
+    "threejs",
+    "typescript",
+    "webgl2",
+    "web-audio",
+    "arcade",
+    "game",
+    "physics"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
